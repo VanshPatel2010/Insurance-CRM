@@ -3,7 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import { connectDB } from "@/lib/mongodb";
 import Customer from "@/models/Customer";
-import FamilyGroup from "@/models/FamilyGroup";
+import FamilyGroup, { normalizeFamilyName } from "@/models/FamilyGroup";
+import { escapeRegExp } from "@/lib/validations";
 
 function toNumber(value: unknown) {
   const parsed = Number(String(value ?? "").replace(/[^0-9.-]/g, ""));
@@ -68,21 +69,73 @@ export async function POST(req: NextRequest) {
   }
 
   const body = await req.json().catch(() => null);
-  if (!body?.familyName || !body?.primaryPolicyholderName) {
+  const familyName = String(body?.familyName ?? "").trim().replace(/\s+/g, " ").slice(0, 200);
+  const primaryPolicyholderName = String(body?.primaryPolicyholderName ?? "").trim().slice(0, 200);
+  if (!familyName || !primaryPolicyholderName) {
     return NextResponse.json(
       { error: "Family name and primary policyholder are required" },
       { status: 400 },
     );
   }
 
-  await connectDB();
-  const familyGroup = await FamilyGroup.create({
-    agentId: session.user.id,
-    familyName: String(body.familyName),
-    primaryPolicyholderName: String(body.primaryPolicyholderName),
-    primaryPhone: String(body.primaryPhone ?? ""),
-    notes: String(body.notes ?? ""),
-  });
+  const normalizedName = normalizeFamilyName(familyName);
+  // Matches legacy docs that do not have normalizedName yet (case-insensitive, collapsed spaces)
+  const legacyNameRegex = new RegExp(
+    `^\\s*${familyName.split(" ").map(escapeRegExp).join("\\s+")}\\s*$`,
+    "i",
+  );
 
-  return NextResponse.json(familyGroup, { status: 201 });
+  await connectDB();
+
+  const existing = await FamilyGroup.findOne({
+    agentId: session.user.id,
+    $or: [
+      { normalizedName },
+      { familyName: legacyNameRegex },
+    ],
+  })
+    .select("familyName")
+    .lean();
+
+  if (existing) {
+    return NextResponse.json(
+      {
+        error: `Family group "${existing.familyName}" already exists. Please select it from "Assign to existing family".`,
+        code: "DUPLICATE_FAMILY_GROUP",
+      },
+      { status: 409 },
+    );
+  }
+
+  try {
+    const familyGroup = await FamilyGroup.create({
+      agentId: session.user.id,
+      familyName,
+      normalizedName,
+      primaryPolicyholderName,
+      primaryPhone: String(body?.primaryPhone ?? "").trim().slice(0, 25),
+      notes: String(body?.notes ?? "").trim().slice(0, 1000),
+    });
+
+    return NextResponse.json(familyGroup, { status: 201 });
+  } catch (error: unknown) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      (error as { code?: number }).code === 11000
+    ) {
+      return NextResponse.json(
+        {
+          error: `Family group "${familyName}" already exists. Please select it from "Assign to existing family".`,
+          code: "DUPLICATE_FAMILY_GROUP",
+        },
+        { status: 409 },
+      );
+    }
+    return NextResponse.json(
+      { error: "Failed to create family group" },
+      { status: 500 },
+    );
+  }
 }

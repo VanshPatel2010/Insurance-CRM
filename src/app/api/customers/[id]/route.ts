@@ -77,6 +77,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     type,
     customerName,
     phone,
+    additionalPhones,
     email,
     address,
     policyNumber,
@@ -153,10 +154,25 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
   }
 
+  const nextPhone = phone || customer.phone;
+  const cleanedAdditionalPhones =
+    additionalPhones !== undefined
+      ? Array.isArray(additionalPhones)
+        ? Array.from(
+            new Set(
+              additionalPhones
+                .map((num: unknown) => String(num ?? "").trim())
+                .filter((num: string) => num && num !== nextPhone)
+            )
+          ).slice(0, 10)
+        : []
+      : customer.additionalPhones ?? [];
+
   Object.assign(customer, {
     ...(type && { type }),
     ...(customerName && { customerName }),
     ...(phone && { phone }),
+    additionalPhones: cleanedAdditionalPhones,
     email: email ?? customer.email,
     address: address ?? customer.address,
     ...(policyNumber && { policyNumber }),

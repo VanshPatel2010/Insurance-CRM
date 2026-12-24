@@ -34,6 +34,7 @@ export interface CustomerDoc {
     | 'travel';
   customerName: string;
   phone: string;
+  additionalPhones?: string[];
   email: string;
   address: string;
   policyNumber: string;

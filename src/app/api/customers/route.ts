@@ -42,6 +42,7 @@ export async function GET(req: NextRequest) {
     filter.$or = [
       { customerName: { $regex: safeSearch, $options: "i" } },
       { phone: { $regex: safeSearch, $options: "i" } },
+      { additionalPhones: { $regex: safeSearch, $options: "i" } },
       { policyNumber: { $regex: safeSearch, $options: "i" } },
     ];
   }
@@ -133,6 +134,7 @@ export async function POST(req: NextRequest) {
     type,
     customerName,
     phone,
+    additionalPhones,
     email,
     address,
     policyNumber,
@@ -191,12 +193,23 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  const cleanedAdditionalPhones = Array.isArray(additionalPhones)
+    ? Array.from(
+        new Set(
+          additionalPhones
+            .map((num: unknown) => String(num ?? "").trim())
+            .filter((num: string) => num && num !== phone)
+        )
+      ).slice(0, 10)
+    : [];
+
   try {
   const customer = await Customer.create({
     agentId: session.user.id,
     type,
     customerName,
     phone,
+    additionalPhones: cleanedAdditionalPhones,
     email: email ?? "",
     address: address ?? "",
     policyNumber,
