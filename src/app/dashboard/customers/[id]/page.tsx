@@ -226,10 +226,22 @@ export default function CustomerDetailPage() {
                 <div className="detail-field-label">Phone</div>
                 <div
                   className="detail-field-value"
-                  style={{ display: "flex", alignItems: "center", gap: 6 }}
+                  style={{ display: "flex", flexDirection: "column", gap: 4 }}
                 >
-                  <Phone size={13} style={{ color: "var(--primary)" }} />{" "}
-                  {policy.phone}
+                  <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <Phone size={13} style={{ color: "var(--primary)" }} />{" "}
+                    {policy.phone}
+                  </span>
+                  {Array.isArray(policy.additionalPhones) &&
+                    policy.additionalPhones.map((extraPhone, idx) => (
+                      <span
+                        key={`${extraPhone}-${idx}`}
+                        style={{ display: "flex", alignItems: "center", gap: 6 }}
+                      >
+                        <Phone size={13} style={{ color: "var(--primary)" }} />{" "}
+                        {extraPhone}
+                      </span>
+                    ))}
                 </div>
               </div>
               <div className="detail-field">

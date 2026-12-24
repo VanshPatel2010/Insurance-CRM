@@ -15,6 +15,7 @@ export const customerSchema = z.object({
   type: PolicyTypeSchema,
   customerName: z.string().min(1, "Customer name is required").trim(),
   phone: z.string().min(1, "Phone number is required").trim(),
+  additionalPhones: z.array(z.string().trim().max(25)).max(10).optional(),
   email: z.string().email("Invalid email").or(z.literal("")).optional(),
   address: z.string().trim().optional(),
   policyNumber: z.string().min(1, "Policy number is required").trim(),

@@ -51,6 +51,7 @@ import {
   AlertTriangle,
   AlertCircle,
   CheckCircle2,
+  Plus,
 } from "lucide-react";
 import { extractFromPdfClient } from "@/lib/pdfClient";
 
@@ -460,6 +461,9 @@ export default function NewCustomerForm() {
   const [mounted, setMounted] = useState(false);
 
   const [base, setBase] = useState(emptyBase());
+  const [additionalPhones, setAdditionalPhones] = useState<
+    { phoneCountryIso2: string; phone: string }[]
+  >([]);
   const [motor, setMotor] = useState(emptyMotor());
   const [medical, setMedical] = useState(emptyMedical());
   const [fire, setFire] = useState(emptyFire());
@@ -605,6 +609,12 @@ export default function NewCustomerForm() {
           startDate: String(p.startDate ?? ""),
           endDate: String(p.endDate ?? ""),
         });
+        const storedAdditionalPhones = Array.isArray(p.additionalPhones)
+          ? p.additionalPhones
+              .map((num) => parseStoredPhone(num))
+              .filter((entry) => entry.phone)
+          : [];
+        setAdditionalPhones(storedAdditionalPhones);
         const familyGroupValue = p.familyGroupId as
           | string
           | { _id?: string }
@@ -805,6 +815,12 @@ export default function NewCustomerForm() {
       startDate: String(data.startDate ?? ""),
       endDate: String(data.endDate ?? ""),
     });
+    const extractedAdditionalPhones = Array.isArray(data.additionalPhones)
+      ? data.additionalPhones
+          .map((num) => parseStoredPhone(num))
+          .filter((entry) => entry.phone)
+      : [];
+    setAdditionalPhones(extractedAdditionalPhones);
 
     if (type === "motor") {
       const extractedPolicyType = normalizeMotorPolicyType(d.policyType);
@@ -1129,7 +1145,9 @@ export default function NewCustomerForm() {
       Object.entries(base).some(([key, value]) => {
         if (key === "phoneCountryIso2") return false;
         return value !== "";
-      }) || wasExtracted;
+      }) ||
+      additionalPhones.some((entry) => entry.phone !== "") ||
+      wasExtracted;
     if (hasData) {
       const msg =
         mode === "pdf"
@@ -1140,6 +1158,7 @@ export default function NewCustomerForm() {
     const currentMotorPolicyType =
       selectedType === "motor" ? normalizeMotorPolicyType(motor.policyType) : "";
     setBase(emptyBase());
+    setAdditionalPhones([]);
     setMotor({
       ...emptyMotor(),
       policyType: currentMotorPolicyType,
@@ -1171,6 +1190,11 @@ export default function NewCustomerForm() {
     if (!base.phone.trim()) e.phone = "Required";
     else if (!/^\d{6,15}$/.test(base.phone))
       e.phone = "Enter a valid contact number";
+    additionalPhones.forEach((entry, idx) => {
+      if (entry.phone.trim() && !/^\d{6,15}$/.test(entry.phone)) {
+        e[`additionalPhone_${idx}`] = "Enter a valid contact number";
+      }
+    });
     if (base.email && !base.email.includes("@")) e.email = "Invalid email";
     if (!base.policyNumber.trim()) e.policyNumber = "Required";
     if (!base.companyId.trim()) e.companyId = "Required";
@@ -1190,6 +1214,19 @@ export default function NewCustomerForm() {
     }
     if (family.mode === "new" && !family.newFamilyName.trim()) {
       e.newFamilyName = "Required";
+    } else if (family.mode === "new") {
+      const normalizedInput = family.newFamilyName
+        .trim()
+        .replace(/\s+/g, " ")
+        .toLowerCase();
+      const duplicate = familyGroups.find(
+        (group) =>
+          group.familyName.trim().replace(/\s+/g, " ").toLowerCase() ===
+          normalizedInput,
+      );
+      if (duplicate) {
+        e.newFamilyName = `Family group "${duplicate.familyName}" already exists. Select it from "Assign to existing family".`;
+      }
     }
     if (family.mode === "new" && !family.primaryPolicyholderName.trim()) {
       e.primaryPolicyholderName = "Required";
@@ -1321,15 +1358,40 @@ export default function NewCustomerForm() {
         (country) => country.iso2 === base.phoneCountryIso2,
       ) ?? COUNTRY_CALLING_CODES[0];
     const formattedPhone = `${selectedCountry.dialCode}${base.phone}`;
+    const formattedAdditionalPhones = Array.from(
+      new Set(
+        additionalPhones
+          .filter((entry) => entry.phone.trim())
+          .map((entry) => {
+            const country =
+              COUNTRY_CALLING_CODES.find(
+                (c) => c.iso2 === entry.phoneCountryIso2,
+              ) ?? COUNTRY_CALLING_CODES[0];
+            return `${country.dialCode}${entry.phone.trim()}`;
+          })
+          .filter((num) => num !== formattedPhone),
+      ),
+    ).slice(0, 10);
 
     try {
       if (family.mode === "new") {
+        const cleanedFamilyName = family.newFamilyName.trim().replace(/\s+/g, " ");
         const createdFamily = await createFamilyGroup({
-          familyName: family.newFamilyName,
-          primaryPolicyholderName: family.primaryPolicyholderName,
-          primaryPhone: family.primaryPhone || formattedPhone,
+          familyName: cleanedFamilyName,
+          primaryPolicyholderName: family.primaryPolicyholderName.trim(),
+          primaryPhone: family.primaryPhone.trim() || formattedPhone,
         });
         familyGroupId = createdFamily._id;
+        // Switch to existing mode so a retry (e.g. after a duplicate policy number error)
+        // reuses the newly created group instead of failing on the unique constraint.
+        setFamilyGroups((prev) =>
+          prev.some((g) => g._id === createdFamily._id) ? prev : [...prev, createdFamily],
+        );
+        setFamily((f) => ({
+          ...f,
+          mode: "existing",
+          familyGroupId: createdFamily._id,
+        }));
       }
 
       const packageNetPremium =
@@ -1341,6 +1403,7 @@ export default function NewCustomerForm() {
         ...base,
         premiumWithoutGst: packageNetPremium || base.premiumWithoutGst,
         phone: formattedPhone,
+        additionalPhones: formattedAdditionalPhones,
         type: selectedType,
         familyGroupId: familyGroupId || "",
         familyMemberName: family.memberName || base.customerName,
@@ -1372,9 +1435,12 @@ export default function NewCustomerForm() {
         router.push(`/dashboard/customers/${created._id}`);
       }
     } catch (err: unknown) {
-      setSubmitError(
-        err instanceof Error ? err.message : "Failed to save customer",
-      );
+      const msg =
+        err instanceof Error ? err.message : "Failed to save customer";
+      if (msg.toLowerCase().includes("already exists") && family.mode === "new") {
+        setErrors((prev) => ({ ...prev, newFamilyName: msg }));
+      }
+      setSubmitError(msg);
     } finally {
       setSubmitting(false);
     }
@@ -1971,32 +2037,162 @@ export default function NewCustomerForm() {
                 error={errors.phone}
               >
                 <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "minmax(130px, 180px) minmax(0, 1fr)",
-                    gap: 10,
-                  }}
+                  style={{ display: "flex", flexDirection: "column", gap: 8 }}
                 >
-                  <select
-                    id="phoneCountryIso2"
-                    className="form-control"
-                    value={base.phoneCountryIso2}
-                    onChange={upBase("phoneCountryIso2")}
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns:
+                        "minmax(130px, 180px) minmax(0, 1fr) auto",
+                      gap: 10,
+                    }}
                   >
-                    {COUNTRY_CALLING_CODES.map((country) => (
-                      <option key={country.iso2} value={country.iso2}>
-                        {country.name} (+{country.dialCode})
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    id="phone"
-                    className={`form-control ${errors.phone ? "error" : ""}`}
-                    value={base.phone}
-                    onChange={upBase("phone")}
-                    placeholder="Contact number"
-                    inputMode="numeric"
-                  />
+                    <select
+                      id="phoneCountryIso2"
+                      className="form-control"
+                      value={base.phoneCountryIso2}
+                      onChange={upBase("phoneCountryIso2")}
+                    >
+                      {COUNTRY_CALLING_CODES.map((country) => (
+                        <option key={country.iso2} value={country.iso2}>
+                          {country.name} (+{country.dialCode})
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      id="phone"
+                      className={`form-control ${errors.phone ? "error" : ""}`}
+                      value={base.phone}
+                      onChange={upBase("phone")}
+                      placeholder="Contact number"
+                      inputMode="numeric"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      onClick={() => {
+                        if (additionalPhones.length >= 10) return;
+                        setAdditionalPhones((prev) => [
+                          ...prev,
+                          {
+                            phoneCountryIso2: base.phoneCountryIso2,
+                            phone: "",
+                          },
+                        ]);
+                      }}
+                      disabled={additionalPhones.length >= 10}
+                      title="Add another mobile number"
+                      aria-label="Add another mobile number"
+                      style={{
+                        padding: "0 12px",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: 4,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      <Plus size={16} />
+                      <span>Add</span>
+                    </button>
+                  </div>
+
+                  {additionalPhones.map((entry, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 4,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns:
+                            "minmax(130px, 180px) minmax(0, 1fr) auto",
+                          gap: 10,
+                        }}
+                      >
+                        <select
+                          aria-label={`Extra phone country code ${idx + 1}`}
+                          className="form-control"
+                          value={entry.phoneCountryIso2}
+                          onChange={(e) => {
+                            const iso2 = e.target.value;
+                            setAdditionalPhones((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, phoneCountryIso2: iso2 }
+                                  : item,
+                              ),
+                            );
+                          }}
+                        >
+                          {COUNTRY_CALLING_CODES.map((country) => (
+                            <option key={country.iso2} value={country.iso2}>
+                              {country.name} (+{country.dialCode})
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          aria-label={`Extra contact number ${idx + 1}`}
+                          className={`form-control ${
+                            errors[`additionalPhone_${idx}`] ? "error" : ""
+                          }`}
+                          value={entry.phone}
+                          onChange={(e) => {
+                            const digits = e.target.value.replace(/\D/g, "");
+                            setAdditionalPhones((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, phone: digits } : item,
+                              ),
+                            );
+                            setErrors((err) => {
+                              const next = { ...err };
+                              delete next[`additionalPhone_${idx}`];
+                              return next;
+                            });
+                          }}
+                          placeholder={`Extra contact number ${idx + 1}`}
+                          inputMode="numeric"
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          onClick={() => {
+                            setAdditionalPhones((prev) =>
+                              prev.filter((_, i) => i !== idx),
+                            );
+                            setErrors((err) => {
+                              const next = { ...err };
+                              Object.keys(next).forEach((key) => {
+                                if (key.startsWith("additionalPhone_")) {
+                                  delete next[key];
+                                }
+                              });
+                              return next;
+                            });
+                          }}
+                          title="Remove number"
+                          aria-label={`Remove extra contact number ${idx + 1}`}
+                          style={{
+                            padding: "0 12px",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                          }}
+                        >
+                          <X size={16} />
+                        </button>
+                      </div>
+                      {errors[`additionalPhone_${idx}`] && (
+                        <span className="form-error">
+                          {errors[`additionalPhone_${idx}`]}
+                        </span>
+                      )}
+                    </div>
+                  ))}
                 </div>
               </Field>
               <Field label="Email" name="email" error={errors.email}>
@@ -3542,7 +3738,7 @@ export default function NewCustomerForm() {
                     <option value="">Choose family</option>
                     {familyGroups.map((group) => (
                       <option key={group._id} value={group._id}>
-                        {group.familyName} ({group.primaryPolicyholderName})
+                        {group.familyName}
                       </option>
                     ))}
                   </select>
@@ -3561,12 +3757,18 @@ export default function NewCustomerForm() {
                       id="newFamilyName"
                       className={`form-control ${errors.newFamilyName ? "error" : ""}`}
                       value={family.newFamilyName}
-                      onChange={(e) =>
+                      onChange={(e) => {
                         setFamily((f) => ({
                           ...f,
                           newFamilyName: e.target.value,
-                        }))
-                      }
+                        }));
+                        setErrors((prev) => {
+                          if (!prev.newFamilyName) return prev;
+                          const next = { ...prev };
+                          delete next.newFamilyName;
+                          return next;
+                        });
+                      }}
                       placeholder="e.g. Patel Family"
                     />
                   </Field>

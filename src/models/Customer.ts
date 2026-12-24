@@ -16,6 +16,7 @@ const CustomerSchema = new mongoose.Schema({
   // ── Common fields ──────────────────────────────────────────────────────────
   customerName: { type: String, required: true, trim: true },
   phone: { type: String, required: true, trim: true },
+  additionalPhones: { type: [String], default: [] },
   email: { type: String, trim: true, default: '' },
   address: { type: String, trim: true, default: '' },
   policyNumber: { type: String, required: true, trim: true },

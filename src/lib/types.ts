@@ -25,6 +25,7 @@ export interface BasePolicy {
   // Customer Info
   customerName: string;
   phone: string;
+  additionalPhones?: string[];
   email: string;
   address: string;
   // Policy Info
