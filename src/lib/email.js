@@ -1,47 +1,9 @@
 import nodemailer from 'nodemailer';
 
-export function getAppBaseUrl(request) {
-  // 1. Explicit production domain — highest priority, always correct.
-  //    Set APP_URL (or NEXT_PUBLIC_APP_URL) in your hosting platform env vars.
-  const explicitUrl =
-    process.env.APP_URL ||
-    process.env.NEXT_PUBLIC_APP_URL;
+import { trustedOrigin } from "@/server/authSecurity";
 
-  if (explicitUrl) {
-    return explicitUrl.replace(/\/$/, '');
-  }
-
-  // 2. Vercel automatic deployment URL
-  const vercelUrl =
-    process.env.VERCEL_PROJECT_PRODUCTION_URL ||
-    process.env.VERCEL_URL;
-
-  if (vercelUrl) {
-    return `https://${vercelUrl}`;
-  }
-
-  // 3. Derive from the incoming request headers (works on most platforms)
-  if (request) {
-    const forwardedHost = request.headers?.get?.('x-forwarded-host');
-    const host = forwardedHost || request.headers?.get?.('host');
-    const proto = request.headers?.get?.('x-forwarded-proto') || 'https';
-    const origin = request.headers?.get?.('origin');
-
-    if (origin) return origin.replace(/\/$/, '');
-    if (host) return `${proto}://${host}`.replace(/\/$/, '');
-  }
-
-  // 4. Last resort: NEXTAUTH_URL then hardcoded localhost
-  const fallback = process.env.NEXTAUTH_URL || 'http://localhost:3000';
-
-  if (process.env.NODE_ENV === 'production' && fallback.includes('localhost')) {
-    console.error(
-      '[Email] ⚠️  getAppBaseUrl() is falling back to localhost in PRODUCTION. ' +
-      'Set the APP_URL environment variable to your production domain!'
-    );
-  }
-
-  return fallback.replace(/\/$/, '');
+export function getAppBaseUrl() {
+  return trustedOrigin();
 }
 
 export async function sendVerificationEmail(email, token, request) {
@@ -83,13 +45,9 @@ export async function sendVerificationEmail(email, token, request) {
   };
 
   try {
-    const info = await transporter.sendMail(mailOptions);
-    console.log('[Email] Verification email sent to:', email, info.messageId || '');
-    if (!process.env.SMTP_HOST) {
-       console.log('[Email] Verification URL (Dev Mode):', verifyUrl);
-    }
+    await transporter.sendMail(mailOptions);
   } catch (error) {
-    console.error('[Email] Failed to send verification email:', error);
+    console.error('[Email] Failed to send verification email');
     // You might want to throw the error if you want signup to fail when email fails,
     // but typically it's better to just log it so the user can still be created 
     // and they can request a new verification email later.
@@ -133,12 +91,8 @@ export async function sendPasswordResetEmail(email, token, request) {
   };
 
   try {
-    const info = await transporter.sendMail(mailOptions);
-    console.log('[Email] Password reset email sent to:', email, info.messageId || '');
-    if (!process.env.SMTP_HOST) {
-       console.log('[Email] Password reset URL (Dev Mode):', resetUrl);
-    }
+    await transporter.sendMail(mailOptions);
   } catch (error) {
-    console.error('[Email] Failed to send password reset email:', error);
+    console.error('[Email] Failed to send password reset email');
   }
 }

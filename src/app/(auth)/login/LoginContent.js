@@ -1,11 +1,11 @@
 'use client';
 import { useState } from 'react';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { signIn } from 'next-auth/react';
 
 export default function LoginContent() {
-  const router = useRouter();
+
   const searchParams = useSearchParams();
   const verified = searchParams.get('verified');
 
@@ -53,7 +53,7 @@ export default function LoginContent() {
 
         setApiError(authMessages[result.error] || 'Invalid email or password. Please try again.');
       } else if (result?.ok) {
-        router.push('/dashboard');
+        window.location.replace('/dashboard');
       }
     } catch {
       setApiError('Network error. Please check your connection and try again.');

@@ -24,9 +24,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
     _id: id,
     agentId: session.user.id,
   })
-    .populate("companyId", "name")
-    .populate("familyGroupId", "familyName primaryPolicyholderName")
-    .populate("referredById", "name phone email")
+    .populate({ path: "companyId", select: "name", match: { agentId: session.user.id } })
+    .populate({ path: "familyGroupId", select: "familyName primaryPolicyholderName primaryPhone", match: { agentId: session.user.id } })
+    .populate({ path: "referredById", select: "name phone email", match: { agentId: session.user.id } })
     .lean();
 
   if (!customer) {
@@ -105,6 +105,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     agentId: _a,
     createdAt: _c,
     /* eslint-enable */
+    initialAdvance: _initial, customerAccount: _account,
     details: submittedDetails,
     ...rest
   } = data as any;
@@ -124,6 +125,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
   }
 
+  if ([familyGroupId, companyId, referredById].some(value => value != null && value !== "" &&
+    (typeof value !== "string" || !/^[a-f0-9]{24}$/i.test(value)))) {
+    return NextResponse.json({ error: "Invalid linked record" }, { status: 400 });
+  }
   if (familyGroupId) {
     const family = await FamilyGroup.findOne({
       _id: familyGroupId,
@@ -229,11 +234,14 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   await connectDB();
 
   const deleted = await Customer.findOneAndDelete({
+    "customerAccount.balance": { $not: { $gt: 0 } },
     _id: id,
     agentId: session.user.id,
   });
 
   if (!deleted) {
+    if (await Customer.exists({ _id: id, agentId: session.user.id }))
+      return NextResponse.json({ error: "Settle the customer balance before deleting this policy." }, { status: 409 });
     return NextResponse.json({ error: "Customer not found" }, { status: 404 });
   }
 

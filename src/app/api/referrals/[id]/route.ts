@@ -36,7 +36,9 @@ export async function GET(_req: Request, { params }: Params) {
   }
 
   const [rawPolicies, payments] = await Promise.all([
-    Customer.find({ agentId, referredById: id }).sort({ startDate: -1 }).lean(),
+    Customer.find({ agentId, referredById: id })
+      .select("customerName policyNumber type premiumAmount premiumWithoutGst startDate referralAgentCode commissionType commissionValue premiumPaidByAgency policyType ownDamagePremium thirdPartyPremium details.policyType details.ownDamagePremium details.thirdPartyPremium")
+      .sort({ startDate: -1 }).lean(),
     ReferralPayment.find({ agentId, referralId: id }).sort({ date: -1 }).lean(),
   ]);
 

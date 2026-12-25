@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import FamilyPhone from "@/components/FamilyPhone";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ArrowLeft, AlertTriangle } from "lucide-react";
@@ -52,6 +53,7 @@ export default function FamilyGroupPage() {
           <div>
             <h1>{familyGroup.familyName}</h1>
             <p>Primary policyholder: {familyGroup.primaryPolicyholderName}</p>
+            <FamilyPhone key={id} id={id} value={familyGroup.primaryPhone} />
           </div>
         </div>
         <Link href="/dashboard/customers/new" className="btn btn-primary">

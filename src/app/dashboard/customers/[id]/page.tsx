@@ -1,4 +1,6 @@
 "use client";
+import CustomerPayments from "@/components/CustomerPayments";
+import { Dialog, QueryError } from "@/components/Workspace";
 import { useEffect, useState } from "react";
 import { useRouter, useParams } from "next/navigation";
 import Link from "next/link";
@@ -70,26 +72,20 @@ export default function CustomerDetailPage() {
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
+    let current = true;
+    setMounted(false);
+    setPolicy(null);
+    setLoadError("");
     getCustomer(id)
-      .then((doc) => setPolicy(flattenCustomer(doc)))
-      .catch((err) => {
-        // Log and surface a load error instead of immediately redirecting.
-        // Redirecting here caused a quick bounce back to the list on transient
-        // errors (e.g. network hiccups or auth token timing). Keep the user
-        // on the page and show an error they can act on.
-        // eslint-disable-next-line no-console
-        console.error("[Load customer]", err);
-        setLoadError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => setMounted(true));
-    // Only re-run when the customer ID changes.  `router` was previously
-    // listed here but it is NOT used inside the effect and its reference is
-    // not stable in Next.js, which caused a duplicate fetch on every mount.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+      .then(doc => { if (current) setPolicy(flattenCustomer(doc)); })
+      .catch(() => { if (current) setLoadError("Could not load this policy."); })
+      .finally(() => { if (current) setMounted(true); });
+    return () => { current = false; };
+  }, [id, attempt]);
 
   if (!mounted) {
     return (
@@ -107,15 +103,13 @@ export default function CustomerDetailPage() {
         style={{ padding: 40, textAlign: "center", color: "var(--text-muted)" }}
       >
         {loadError ? (
-          <div className="alert alert-danger" style={{ marginBottom: 16 }}>
-            <AlertTriangle size={16} /> {loadError}
-          </div>
+          <QueryError busy={false} retry={() => setAttempt(n => n + 1)}>{loadError}</QueryError>
         ) : (
           <div>Loading…</div>
         )}
         <div style={{ marginTop: 12 }}>
           <Link href="/dashboard/customers" className="btn btn-ghost btn-sm">
-            Back to customers
+            Back to policies
           </Link>
         </div>
       </div>
@@ -168,12 +162,12 @@ export default function CustomerDetailPage() {
             <ArrowLeft size={15} /> Back
           </Link>
           <div>
-            <h1 style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <h1 style={{ display: "flex", flexWrap: "wrap", overflowWrap: "anywhere", alignItems: "center", gap: 10 }}>
               {policy.customerName}
               <PolicyBadge type={type} />
               <StatusBadge status={status} />
             </h1>
-            <p>Policy #{policy.policyNumber}</p>
+            <p>Policy #{policy.policyNumber} · Ends {formatDate(policy.endDate)}</p>
           </div>
         </div>
         <div style={{ display: "flex", gap: 10 }}>
@@ -185,6 +179,8 @@ export default function CustomerDetailPage() {
           </Link>
           <button
             className="btn btn-danger"
+            disabled={policy.customerAccount?.balance > 0}
+            title={policy.customerAccount?.balance > 0 ? "Settle the customer balance first" : "Delete policy"}
             onClick={() => setDeleteConfirm(true)}
           >
             <Trash2 size={14} /> Delete
@@ -197,9 +193,8 @@ export default function CustomerDetailPage() {
         <div className="alert alert-warning">
           <AlertTriangle size={18} style={{ flexShrink: 0 }} />
           <div>
-            <strong>Renewal Alert:</strong> This policy expires in {days} day
-            {days !== 1 ? "s" : ""} on {formatDate(policy.endDate)}. Please
-            contact the customer for timely renewal.
+            <strong>{days === 0 ? "Due today" : `Due in ${days} day${days === 1 ? "" : "s"}`}</strong>
+            {" · "}{formatDate(policy.endDate)}. Contact the customer about renewal.
           </div>
         </div>
       )}
@@ -208,16 +203,18 @@ export default function CustomerDetailPage() {
           <AlertTriangle size={18} style={{ flexShrink: 0 }} />
           <div>
             <strong>Policy Expired:</strong> This policy expired on{" "}
-            {formatDate(policy.endDate)}. Customer is currently uninsured.
+            {formatDate(policy.endDate)}. Check for replacement coverage before following up.
           </div>
         </div>
       )}
 
       <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+        <CustomerPayments key={id} id={id} initial={policy.customerAccount}
+          onSaved={customerAccount => setPolicy(current => current && { ...current, customerAccount })} />
         {/* Customer Info Card */}
         <div className="card">
           <div className="card-header">
-            <span className="card-title">👤 Customer Information</span>
+            <span className="card-title">Customer information</span>
           </div>
           <div className="card-body">
             <div className="detail-grid">
@@ -749,6 +746,7 @@ export default function CustomerDetailPage() {
             <div className="card-body">
               <div className="detail-grid">
                 <Field label="Family Name" value={familyGroup?.familyName} />
+                <Field label="Family phone" value={familyGroup?.primaryPhone} />
                 <Field
                   label="Primary Policyholder"
                   value={familyGroup?.primaryPolicyholderName}
@@ -826,14 +824,11 @@ export default function CustomerDetailPage() {
 
       {/* Delete Confirm Modal */}
       {deleteConfirm && (
-        <div
-          className="confirm-overlay"
-          onClick={() => !deleteLoading && setDeleteConfirm(false)}
-        >
+        <Dialog label="Delete policy" busy={deleteLoading} close={() => setDeleteConfirm(false)}>
           <div className="confirm-modal" onClick={(e) => e.stopPropagation()}>
-            <h3>Delete {policy.customerName}?</h3>
+            <h3>Delete policy {policy.policyNumber} for {policy.customerName}?</h3>
             <p>
-              This will permanently remove this customer and all policy data.
+              This will permanently remove this customer, policy and customer payment history.
               This action cannot be undone.
             </p>
             {deleteError && (
@@ -859,7 +854,7 @@ export default function CustomerDetailPage() {
               </button>
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
     </div>
   );

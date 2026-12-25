@@ -2,24 +2,7 @@ import CredentialsProvider from 'next-auth/providers/credentials';
 import bcrypt from 'bcryptjs';
 import { connectDB } from '@/lib/mongodb';
 import Agent from '@/models/Agent';
-import { loginRateLimit } from '@/lib/rateLimit';
-
-async function enforceFailedLoginLimit(email) {
-  if (!process.env.UPSTASH_REDIS_REST_URL) return;
-
-  try {
-    const { success } = await loginRateLimit.limit(`login_${email}`);
-    if (!success) {
-      throw new Error('Too many login attempts. Please wait 5 minutes.');
-    }
-  } catch (error) {
-    if (error.message === 'Too many login attempts. Please wait 5 minutes.') {
-      throw error;
-    }
-
-    console.warn('[Login Rate Limit Error]', error);
-  }
-}
+import { authAllowed } from '@/server/authSecurity';
 
 /** @type {import('next-auth').NextAuthOptions} */
 export const authOptions = {
@@ -34,29 +17,32 @@ export const authOptions = {
       async authorize(credentials, req) {
         const { email, password } = credentials ?? {};
 
-        if (!email || !password) return null;
+        if (typeof email !== "string" || typeof password !== "string" || !email || !password) return null;
         const normalizedEmail = email.trim().toLowerCase();
 
+        if (!await authAllowed("login", req.headers, normalizedEmail)) {
+          throw new Error("Too many login attempts. Please wait 5 minutes.");
+        }
         await connectDB();
 
         const agent = await Agent.findOne({ email: normalizedEmail }).select('+password');
         if (!agent) {
-          await enforceFailedLoginLimit(normalizedEmail);
           return null;
         }
 
         const isMatch = await bcrypt.compare(password, agent.password);
         if (!isMatch) {
-          await enforceFailedLoginLimit(normalizedEmail);
           return null;
         }
 
+        if (agent.subscriptionStatus === "suspended") return null;
         if (!agent.isVerified) {
           throw new Error('Please verify your email address to log in.');
         }
 
         return {
           id:         agent._id.toString(),
+          sessionVersion: agent.sessionVersion ?? 0,
           name:       agent.name,
           email:      agent.email,
           agencyName: agent.agencyName,
@@ -66,14 +52,29 @@ export const authOptions = {
     }),
   ],
 
-  session: { strategy: 'jwt' },
+  session: { strategy: 'jwt', maxAge: 8 * 60 * 60 },
+  useSecureCookies: process.env.NODE_ENV === 'production' || process.env.NEXTAUTH_URL?.startsWith('https://'),
 
   callbacks: {
     async jwt({ token, user }) {
       if (user) {
         token.id         = user.id;
+        token.sessionVersion = user.sessionVersion;
+        token.signedInAt = Date.now();
         token.agencyName = user.agencyName;
         token.isAdmin    = user.isAdmin;
+      } else {
+        if (!token.id || !Number.isSafeInteger(token.sessionVersion) ||
+            !Number.isFinite(token.signedInAt) || Date.now() - token.signedInAt >= 8 * 60 * 60 * 1000)
+          throw new Error("Session expired");
+        await connectDB();
+        const agent = await Agent.findById(token.id)
+          .select("isVerified isAdmin subscriptionStatus sessionVersion agencyName").lean();
+        if (!agent?.isVerified || agent.subscriptionStatus === "suspended" ||
+            (agent.sessionVersion ?? 0) !== token.sessionVersion || !!agent.isAdmin !== !!token.isAdmin) {
+          throw new Error("Session expired");
+        }
+        token.agencyName = agent.agencyName;
       }
       return token;
     },
@@ -88,8 +89,10 @@ export const authOptions = {
     },
 
     async redirect({ url, baseUrl }) {
-      if (url.startsWith(baseUrl)) return url;
-      if (url.startsWith('/')) return `${baseUrl}${url}`;
+      try {
+        const destination = new URL(url, baseUrl);
+        if (destination.origin === new URL(baseUrl).origin) return destination.href;
+      } catch { /* use the local dashboard */ }
       return `${baseUrl}/dashboard`;
     },
   },

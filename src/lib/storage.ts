@@ -6,6 +6,7 @@
 // ── Types ──────────────────────────────────────────────────────────────────────
 
 export interface CustomerFilters {
+  payments?: string;
   search?: string;
   type?: string;
   status?: string;
@@ -21,6 +22,7 @@ export interface CustomerListResponse {
 }
 
 export interface CustomerDoc {
+  customerAccount?: Partial<import("./customerPayments").Account>;
   _id: string;
   agentId: string;
   type:
@@ -44,7 +46,7 @@ export interface CustomerDoc {
   sumInsured: string;
   startDate: string;
   endDate: string;
-  familyGroupId?: string | { _id: string; familyName: string; primaryPolicyholderName: string } | null;
+  familyGroupId?: string | { _id: string; familyName: string; primaryPolicyholderName: string; primaryPhone?: string } | null;
   familyMemberName?: string;
   familyRelationship?: string;
   referredById?: string | { _id: string; name: string; phone?: string; email?: string } | null;
@@ -145,7 +147,7 @@ export function flattenCustomer(doc: CustomerDoc): CustomerDoc {
   const innerDetails = (details && typeof details === 'object' && 'details' in details)
     ? { ...details, ...(details as Record<string, unknown>).details as Record<string, unknown> }
     : details;
-  return { ...innerDetails, ...rest } as CustomerDoc;
+  return { ...innerDetails, ...rest, customerAccount: doc.customerAccount } as CustomerDoc;
 }
 
 // ── API Wrappers ───────────────────────────────────────────────────────────────
@@ -154,6 +156,7 @@ export async function getAllCustomers(
   filters: CustomerFilters = {}
 ): Promise<CustomerListResponse> {
   const params = new URLSearchParams();
+  if (filters.payments) params.set('payments', filters.payments);
   if (filters.search) params.set('search', filters.search);
   if (filters.type)   params.set('type',   filters.type);
   if (filters.status) params.set('status', filters.status);

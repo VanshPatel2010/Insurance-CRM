@@ -1,3 +1,4 @@
+import { emptyAccount, postPayment, todayIndia } from "@/lib/customerPayments";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
@@ -65,19 +66,25 @@ export async function GET(req: NextRequest) {
     };
   }
 
+  const payments = searchParams.get("payments");
+  const outstanding = payments === "pending" || payments === "due";
+  if (payments === "all") filter["customerAccount.revision"] = { $gt: 0 };
+  if (outstanding) filter["customerAccount.balance"] = { $gt: 0 };
+  if (payments === "due") filter["customerAccount.due"] = { $lte: todayIndia() };
+  if (payments === "settled") filter["customerAccount.balance"] = 0;
   const skip = (page - 1) * limit;
 
   const CUSTOMER_LIST_FIELDS =
-    "_id customerName type policyNumber companyId premiumAmount endDate familyGroupId familyMemberName familyRelationship createdAt";
+    "_id customerName phone customerAccount.balance customerAccount.due type policyNumber companyId premiumAmount endDate familyGroupId familyMemberName familyRelationship createdAt";
 
   const [total, customers] = await Promise.all([
     Customer.countDocuments(filter),
     Customer.find(filter)
       .select(CUSTOMER_LIST_FIELDS)
-      .sort({ createdAt: -1 })
+      .sort(outstanding ? { "customerAccount.due": 1, _id: 1 } : { createdAt: -1 })
       .skip(skip)
       .limit(limit)
-      .populate("familyGroupId", "familyName primaryPolicyholderName")
+      .populate({ path: "familyGroupId", select: "familyName primaryPolicyholderName primaryPhone", match: { agentId: session.user.id } })
       .lean(),
   ]);
 
@@ -112,6 +119,17 @@ export async function POST(req: NextRequest) {
   }
 
   const data = parsed.data;
+  let customerAccount;
+  if (data.initialAdvance !== undefined) {
+    if (!Customer.schema.path("customerAccount.balance")) {
+      return NextResponse.json({ error: "Payment storage is unavailable. Restart the server and retry." }, { status: 503 });
+    }
+    try {
+      customerAccount = postPayment(emptyAccount, { ...data.initialAdvance, kind: "advance" });
+    } catch (err) {
+      return NextResponse.json({ error: (err as Error).message }, { status: 400 });
+    }
+  }
 
   await connectDB();
 
@@ -157,10 +175,15 @@ export async function POST(req: NextRequest) {
     // payments are now tracked in the ReferralPayment ledger model
     paymentReceivedFromReferral: _legacyReceived,
     paymentSentToReferral: _legacySent,
+    initialAdvance: _initial, customerAccount: _account,
     details: submittedDetails,
     ...rest
   } = data as any;
 
+  if ([familyGroupId, companyId, referredById].some(value => value != null && value !== "" &&
+    (typeof value !== "string" || !/^[a-f0-9]{24}$/i.test(value)))) {
+    return NextResponse.json({ error: "Invalid linked record" }, { status: 400 });
+  }
   if (familyGroupId) {
     const family = await FamilyGroup.findOne({
       _id: familyGroupId,
@@ -205,6 +228,7 @@ export async function POST(req: NextRequest) {
 
   try {
   const customer = await Customer.create({
+    customerAccount,
     agentId: session.user.id,
     type,
     customerName,
@@ -234,6 +258,11 @@ export async function POST(req: NextRequest) {
     details: { ...(submittedDetails ?? {}), ...rest },
   });
 
+  if (customerAccount && customer.customerAccount?.balance !== customerAccount.balance) {
+    return NextResponse.json({
+      error: "Policy created, but payment could not be confirmed. Open the policy and check payment history before recording it again.",
+    }, { status: 500 });
+  }
   return NextResponse.json(customer, { status: 201 });
 } catch (error: any) {
   if (

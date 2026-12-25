@@ -1,4 +1,7 @@
 "use client";
+import { PaymentFields, paymentDraft } from "@/components/CustomerPayments";
+import { postPayment, emptyAccount } from "@/lib/customerPayments";
+import { familyPhone } from "@/lib/familyPhone";
 import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -132,6 +135,10 @@ const typeOptions: {
 type Errors = Record<string, string>;
 
 // ── Field component — defined at module level, never remounts ─────────────────
+function invalidField(name: string, errors: Errors) {
+  return errors[name] ? { "aria-invalid": true, "aria-describedby": `${name}-error` } as const : {};
+}
+
 function Field({
   label,
   name,
@@ -151,7 +158,7 @@ function Field({
         {label} {required && <span className="required">*</span>}
       </label>
       {children}
-      {error && <span className="form-error">{error}</span>}
+      {error && <span id={`${name}-error`} className="form-error">{error}</span>}
     </div>
   );
 }
@@ -485,6 +492,8 @@ export default function NewCustomerForm() {
     saving: false,
     error: "",
   });
+  const [trackPayment, setTrackPayment] = useState(false);
+  const [advance, setAdvance] = useState(paymentDraft);
   const [family, setFamily] = useState({
     mode: "none" as "none" | "existing" | "new",
     familyGroupId: "",
@@ -1209,6 +1218,8 @@ export default function NewCustomerForm() {
       e.premiumWithoutGst = "Enter a valid amount";
     if (!base.startDate) e.startDate = "Required";
     if (!base.endDate) e.endDate = "Required";
+    if (family.mode === "new" && familyPhone(family.primaryPhone) === null)
+      e.primaryPhone = "Use 6–15 digits with an optional + prefix.";
     if (family.mode === "existing" && !family.familyGroupId) {
       e.familyGroupId = "Required";
     }
@@ -1320,9 +1331,16 @@ export default function NewCustomerForm() {
     const e = validate();
     if (Object.keys(e).length > 0) {
       setErrors(e);
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>('.policy-editor [aria-invalid="true"]')?.focus();
+      });
       return;
     }
     setErrors({});
+    if (!editId && trackPayment) {
+      try { postPayment(emptyAccount, { ...advance, kind: "advance" }); }
+      catch (error) { setSubmitError((error as Error).message); return; }
+    }
     setSubmitting(true);
     setSubmitError("");
 
@@ -1379,7 +1397,7 @@ export default function NewCustomerForm() {
         const createdFamily = await createFamilyGroup({
           familyName: cleanedFamilyName,
           primaryPolicyholderName: family.primaryPolicyholderName.trim(),
-          primaryPhone: family.primaryPhone.trim() || formattedPhone,
+          primaryPhone: family.primaryPhone.trim() || "+" + formattedPhone,
         });
         familyGroupId = createdFamily._id;
         // Switch to existing mode so a retry (e.g. after a duplicate policy number error)
@@ -1413,6 +1431,7 @@ export default function NewCustomerForm() {
         commissionType: referral.referredById ? referral.commissionType : "",
         commissionValue: referral.referredById ? referral.commissionValue : "",
         premiumPaidByAgency: referral.referredById ? referral.premiumPaidByAgency : "",
+        ...(!editId && trackPayment ? { initialAdvance: advance } : {}),
         details,
       };
       delete payload.phoneCountryIso2;
@@ -1528,7 +1547,7 @@ export default function NewCustomerForm() {
       <div>
         <div className="page-header">
           <div className="page-header-left">
-            <h1>{editId ? "Edit Customer" : "Add New Customer"}</h1>
+            <h1>{editId ? "Edit policy" : "Add policy"}</h1>
             <p>Step 1 of 2 — Select the insurance policy type</p>
           </div>
         </div>
@@ -1550,6 +1569,7 @@ export default function NewCustomerForm() {
             return (
               <button
                 key={opt.type}
+                aria-pressed={isSelected}
                 className={`type-card ${isSelected ? `selected-${opt.type}` : ""}`}
                 onClick={() => setSelectedType(opt.type)}
                 id={`type-${opt.type}`}
@@ -1573,9 +1593,9 @@ export default function NewCustomerForm() {
         </div>
         {selectedType === "motor" && (
           <div style={{ maxWidth: 640, margin: "28px auto 0" }}>
-            <div className="form-section-title" style={{ color: "var(--motor)" }}>
+            <h2 className="form-section-title" style={{ color: "var(--motor)" }}>
               Choose Motor Policy Type
-            </div>
+            </h2>
             <div className="type-grid" style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
               {[
                 {
@@ -1593,6 +1613,7 @@ export default function NewCustomerForm() {
                 return (
                   <button
                     key={opt.type}
+                    aria-pressed={isSelected}
                     className={`type-card ${isSelected ? "selected-motor" : ""}`}
                     onClick={() => setMotorPolicyType(opt.type)}
                     id={`motor-policy-${opt.type.toLowerCase()}`}
@@ -1643,10 +1664,10 @@ export default function NewCustomerForm() {
   // ─────────────────────────────────────────────────────────────────────────
   // ── Step 2 — Fill details ────────────────────────────────────────────────
   return (
-    <div>
+    <div className="policy-editor">
       <div className="page-header">
         <div className="page-header-left">
-          <h1>{editId ? "Edit Customer" : "Add New Customer"}</h1>
+          <h1>{editId ? "Edit policy" : "Add policy"}</h1>
           <p>Step 2 of 2 — Fill in customer &amp; policy details</p>
         </div>
       </div>
@@ -1666,6 +1687,23 @@ export default function NewCustomerForm() {
 
       <div className="card">
         <div className="card-body">
+          {Object.keys(errors).length > 0 && (
+            <div className="field-summary" role="alert">
+              <strong>Check the highlighted fields before saving</strong>
+              <ul>
+                {Object.entries(errors).map(([name, message]) => (
+                  <li key={name}>
+                    <a href={`#${name}`}>
+                      {name.startsWith("additionalPhone_")
+                        ? `Extra contact ${Number(name.split("_")[1]) + 1}`
+                        : name.replace(/([A-Z])/g, " $1").replace(/^./, c => c.toUpperCase())}
+                      {" — "}{message}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {/* ── Mode toggle ─────────────────────────────────────────── */}
           {!editId && (
             <div
@@ -1737,6 +1775,15 @@ export default function NewCustomerForm() {
                 <>
                   <div
                     id="pdf-drop-zone"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Choose a policy PDF"
+                    onKeyDown={event => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        fileInputRef.current?.click();
+                      }
+                    }}
                     onDragOver={(e) => {
                       e.preventDefault();
                       setIsDragging(true);
@@ -2000,7 +2047,7 @@ export default function NewCustomerForm() {
                 <AlertCircle size={16} />
               )}
               {extractionConfidence >= 80 &&
-                "Details extracted from PDF — review before saving"}
+                "Check the policy number, dates and premium against the PDF before saving."}
               {extractionConfidence >= 60 &&
                 extractionConfidence < 80 &&
                 "Low confidence extraction — verify all fields carefully"}
@@ -2014,7 +2061,7 @@ export default function NewCustomerForm() {
 
           {/* ── Customer Information ─────────────────────────────────── */}
           <div className="form-section">
-            <div className="form-section-title">👤 Customer Information</div>
+            <h2 className="form-section-title">Customer Information</h2>
             <div className="form-grid">
               <Field
                 label="Customer Name"
@@ -2024,6 +2071,7 @@ export default function NewCustomerForm() {
               >
                 <input
                   id="customerName"
+                  {...invalidField("customerName", errors)}
                   className={`form-control ${errors.customerName ? "error" : ""}`}
                   value={base.customerName}
                   onChange={upBase("customerName")}
@@ -2039,16 +2087,10 @@ export default function NewCustomerForm() {
                 <div
                   style={{ display: "flex", flexDirection: "column", gap: 8 }}
                 >
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns:
-                        "minmax(130px, 180px) minmax(0, 1fr) auto",
-                      gap: 10,
-                    }}
-                  >
+                  <div className="phone-entry">
                     <select
                       id="phoneCountryIso2"
+                      aria-label="Phone country code"
                       className="form-control"
                       value={base.phoneCountryIso2}
                       onChange={upBase("phoneCountryIso2")}
@@ -2060,11 +2102,12 @@ export default function NewCustomerForm() {
                       ))}
                     </select>
                     <input
-                      id="phone"
+                      id="phone" type="tel" autoComplete="tel-national"
+                      {...invalidField("phone", errors)}
                       className={`form-control ${errors.phone ? "error" : ""}`}
                       value={base.phone}
                       onChange={upBase("phone")}
-                      placeholder="Contact number"
+                      placeholder="Enter phone number"
                       inputMode="numeric"
                     />
                     <button
@@ -2106,14 +2149,7 @@ export default function NewCustomerForm() {
                         gap: 4,
                       }}
                     >
-                      <div
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns:
-                            "minmax(130px, 180px) minmax(0, 1fr) auto",
-                          gap: 10,
-                        }}
-                      >
+                      <div className="phone-entry">
                         <select
                           aria-label={`Extra phone country code ${idx + 1}`}
                           className="form-control"
@@ -2136,6 +2172,9 @@ export default function NewCustomerForm() {
                           ))}
                         </select>
                         <input
+                          id={`additionalPhone_${idx}`}
+                          {...invalidField(`additionalPhone_${idx}`, errors)}
+                          type="tel"
                           aria-label={`Extra contact number ${idx + 1}`}
                           className={`form-control ${
                             errors[`additionalPhone_${idx}`] ? "error" : ""
@@ -2187,7 +2226,7 @@ export default function NewCustomerForm() {
                         </button>
                       </div>
                       {errors[`additionalPhone_${idx}`] && (
-                        <span className="form-error">
+                        <span id={`additionalPhone_${idx}-error`} className="form-error">
                           {errors[`additionalPhone_${idx}`]}
                         </span>
                       )}
@@ -2198,6 +2237,7 @@ export default function NewCustomerForm() {
               <Field label="Email" name="email" error={errors.email}>
                 <input
                   id="email"
+                  {...invalidField("email", errors)}
                   type="email"
                   className={`form-control ${errors.email ? "error" : ""}`}
                   value={base.email}
@@ -2221,12 +2261,12 @@ export default function NewCustomerForm() {
           {/* ── Motor ──────────────────────────────────────────────────── */}
           {selectedType === "motor" && (
             <div className="form-section">
-              <div
+              <h2
                 className="form-section-title"
                 style={{ color: "var(--motor)" }}
               >
-                🚗 Vehicle Details
-              </div>
+                Vehicle Details
+              </h2>
               <div className="form-grid">
                 <Field
                   label="Vehicle Make"
@@ -2236,6 +2276,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="vehicleMake"
+                    {...invalidField("vehicleMake", errors)}
                     className={`form-control ${errors.vehicleMake ? "error" : ""}`}
                     value={String(motor.vehicleMake ?? "")}
                     onChange={(e) =>
@@ -2252,6 +2293,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="vehicleModel"
+                    {...invalidField("vehicleModel", errors)}
                     className={`form-control ${errors.vehicleModel ? "error" : ""}`}
                     value={String(motor.vehicleModel ?? "")}
                     onChange={(e) =>
@@ -2280,6 +2322,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="registrationNumber"
+                    {...invalidField("registrationNumber", errors)}
                     className={`form-control ${errors.registrationNumber ? "error" : ""}`}
                     value={String(motor.registrationNumber ?? "")}
                     onChange={(e) =>
@@ -2310,6 +2353,7 @@ export default function NewCustomerForm() {
                 >
                   <select
                     id="policyType"
+                    {...invalidField("policyType", errors)}
                     className={`form-control ${errors.policyType ? "error" : ""}`}
                     value={normalizeMotorPolicyType(motor.policyType)}
                     onChange={(e) => {
@@ -2335,6 +2379,7 @@ export default function NewCustomerForm() {
                     >
                       <input
                         id="thirdPartyPremium"
+                        {...invalidField("thirdPartyPremium", errors)}
                         className={`form-control ${errors.thirdPartyPremium ? "error" : ""}`}
                         value={String(motor.thirdPartyPremium ?? "")}
                         onChange={(e) =>
@@ -2354,6 +2399,7 @@ export default function NewCustomerForm() {
                     >
                       <input
                         id="ownDamagePremium"
+                        {...invalidField("ownDamagePremium", errors)}
                         className={`form-control ${errors.ownDamagePremium ? "error" : ""}`}
                         value={String(motor.ownDamagePremium ?? "")}
                         onChange={(e) =>
@@ -2430,12 +2476,12 @@ export default function NewCustomerForm() {
           {/* ── Medical ────────────────────────────────────────────────── */}
           {selectedType === "medical" && (
             <div className="form-section">
-              <div
+              <h2
                 className="form-section-title"
                 style={{ color: "var(--medical)" }}
               >
-                🏥 Health Details
-              </div>
+                Health Details
+              </h2>
               <div className="form-grid">
                 <Field
                   label="Date of Birth"
@@ -2445,6 +2491,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="dateOfBirth"
+                    {...invalidField("dateOfBirth", errors)}
                     type="date"
                     className={`form-control ${errors.dateOfBirth ? "error" : ""}`}
                     value={medical.dateOfBirth}
@@ -2475,6 +2522,7 @@ export default function NewCustomerForm() {
                 >
                   <select
                     id="gender"
+                    {...invalidField("gender", errors)}
                     className={`form-control ${errors.gender ? "error" : ""}`}
                     value={medical.gender}
                     onChange={(e) =>
@@ -2629,12 +2677,12 @@ export default function NewCustomerForm() {
           {/* ── Fire ───────────────────────────────────────────────────── */}
           {selectedType === "fire" && (
             <div className="form-section">
-              <div
+              <h2
                 className="form-section-title"
                 style={{ color: "var(--fire)" }}
               >
-                🏠 Property Details
-              </div>
+                Property Details
+              </h2>
               <div className="form-grid">
                 <Field
                   label="Property Type"
@@ -2644,6 +2692,7 @@ export default function NewCustomerForm() {
                 >
                   <select
                     id="propertyType"
+                    {...invalidField("propertyType", errors)}
                     className={`form-control ${errors.propertyType ? "error" : ""}`}
                     value={fire.propertyType}
                     onChange={(e) =>
@@ -2720,6 +2769,7 @@ export default function NewCustomerForm() {
                 >
                   <textarea
                     id="propertyAddress"
+                    {...invalidField("propertyAddress", errors)}
                     className={`form-control ${errors.propertyAddress ? "error" : ""}`}
                     rows={2}
                     value={fire.propertyAddress}
@@ -2750,12 +2800,12 @@ export default function NewCustomerForm() {
           {/* ── Life ───────────────────────────────────────────────────── */}
           {selectedType === "life" && (
             <div className="form-section">
-              <div
+              <h2
                 className="form-section-title"
                 style={{ color: "var(--life)" }}
               >
-                💼 Life Policy Details
-              </div>
+                Life Policy Details
+              </h2>
               <div className="form-grid">
                 <Field
                   label="Date of Birth"
@@ -2765,6 +2815,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="dateOfBirth"
+                    {...invalidField("dateOfBirth", errors)}
                     type="date"
                     className={`form-control ${errors.dateOfBirth ? "error" : ""}`}
                     value={life.dateOfBirth}
@@ -2790,6 +2841,7 @@ export default function NewCustomerForm() {
                 <Field label="Gender" name="gender">
                   <select
                     id="gender"
+                    {...invalidField("gender", errors)}
                     className="form-control"
                     value={life.gender}
                     onChange={(e) =>
@@ -2808,6 +2860,7 @@ export default function NewCustomerForm() {
                 <Field label="Occupation" name="occupation">
                   <input
                     id="occupation"
+                    {...invalidField("occupation", errors)}
                     className="form-control"
                     value={life.occupation}
                     onChange={(e) =>
@@ -2852,6 +2905,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="nomineeName"
+                    {...invalidField("nomineeName", errors)}
                     className={`form-control ${errors.nomineeName ? "error" : ""}`}
                     value={life.nomineeName}
                     onChange={(e) =>
@@ -2882,6 +2936,7 @@ export default function NewCustomerForm() {
                 >
                   <select
                     id="lifePolicyType"
+                    {...invalidField("lifePolicyType", errors)}
                     className={`form-control ${errors.lifePolicyType ? "error" : ""}`}
                     value={life.lifePolicyType}
                     onChange={(e) =>
@@ -2957,12 +3012,12 @@ export default function NewCustomerForm() {
 
           {selectedType === "personal-accident" && (
             <div className="form-section">
-              <div
+              <h2
                 className="form-section-title"
                 style={{ color: "var(--personal-accident)" }}
               >
-                🛡️ Personal Accident Details
-              </div>
+                Personal Accident Details
+              </h2>
               <div className="form-grid">
                 <Field
                   label="Occupation"
@@ -2972,6 +3027,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="occupation"
+                    {...invalidField("occupation", errors)}
                     className={`form-control ${errors.occupation ? "error" : ""}`}
                     value={personalAccident.occupation}
                     onChange={(e) =>
@@ -2991,6 +3047,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="coverageType"
+                    {...invalidField("coverageType", errors)}
                     className={`form-control ${errors.coverageType ? "error" : ""}`}
                     value={personalAccident.coverageType}
                     onChange={(e) =>
@@ -3038,6 +3095,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="nomineeName"
+                    {...invalidField("nomineeName", errors)}
                     className={`form-control ${errors.nomineeName ? "error" : ""}`}
                     value={personalAccident.nomineeName}
                     onChange={(e) =>
@@ -3069,12 +3127,12 @@ export default function NewCustomerForm() {
 
           {selectedType === "marine" && (
             <div className="form-section">
-              <div
+              <h2
                 className="form-section-title"
                 style={{ color: "var(--marine)" }}
               >
                 Marine Insurance Details
-              </div>
+              </h2>
               <div className="form-grid">
                 <Field
                   label="Insurance Type"
@@ -3084,6 +3142,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="marineInsuranceType"
+                    {...invalidField("marineInsuranceType", errors)}
                     className={`form-control ${errors.marineInsuranceType ? "error" : ""}`}
                     value={marine.marineInsuranceType}
                     onChange={(e) =>
@@ -3103,6 +3162,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="cargoType"
+                    {...invalidField("cargoType", errors)}
                     className={`form-control ${errors.cargoType ? "error" : ""}`}
                     value={marine.cargoType}
                     onChange={(e) =>
@@ -3119,6 +3179,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="voyageFrom"
+                    {...invalidField("voyageFrom", errors)}
                     className={`form-control ${errors.voyageFrom ? "error" : ""}`}
                     value={marine.voyageFrom}
                     onChange={(e) =>
@@ -3135,6 +3196,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="voyageTo"
+                    {...invalidField("voyageTo", errors)}
                     className={`form-control ${errors.voyageTo ? "error" : ""}`}
                     value={marine.voyageTo}
                     onChange={(e) =>
@@ -3171,12 +3233,12 @@ export default function NewCustomerForm() {
 
           {selectedType === "workman-compensation" && (
             <div className="form-section">
-              <div
+              <h2
                 className="form-section-title"
                 style={{ color: "var(--workman-compensation)" }}
               >
-                👷 Workman Compensation Details
-              </div>
+                Workman Compensation Details
+              </h2>
               <div className="form-grid">
                 <Field
                   label="Employee Count"
@@ -3186,6 +3248,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="employeeCount"
+                    {...invalidField("employeeCount", errors)}
                     className={`form-control ${errors.employeeCount ? "error" : ""}`}
                     value={workmanCompensation.employeeCount}
                     onChange={(e) =>
@@ -3205,6 +3268,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="industryType"
+                    {...invalidField("industryType", errors)}
                     className={`form-control ${errors.industryType ? "error" : ""}`}
                     value={workmanCompensation.industryType}
                     onChange={(e) =>
@@ -3252,6 +3316,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="coverageLocation"
+                    {...invalidField("coverageLocation", errors)}
                     className={`form-control ${errors.coverageLocation ? "error" : ""}`}
                     value={workmanCompensation.coverageLocation}
                     onChange={(e) =>
@@ -3286,12 +3351,12 @@ export default function NewCustomerForm() {
 
           {selectedType === "travel" && (
             <div className="form-section">
-              <div
+              <h2
                 className="form-section-title"
                 style={{ color: "var(--travel)" }}
               >
-                ✈️ Travel Insurance Details
-              </div>
+                Travel Insurance Details
+              </h2>
               <div className="form-grid">
                 <Field
                   label="Trip Type"
@@ -3301,6 +3366,7 @@ export default function NewCustomerForm() {
                 >
                   <select
                     id="tripType"
+                    {...invalidField("tripType", errors)}
                     className={`form-control ${errors.tripType ? "error" : ""}`}
                     value={travel.tripType || ""}
                     onChange={(e) =>
@@ -3334,6 +3400,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="tripStartDate"
+                    {...invalidField("tripStartDate", errors)}
                     type="date"
                     className={`form-control ${errors.tripStartDate ? "error" : ""}`}
                     value={travel.tripStartDate || ""}
@@ -3353,6 +3420,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="tripEndDate"
+                    {...invalidField("tripEndDate", errors)}
                     type="date"
                     className={`form-control ${errors.tripEndDate ? "error" : ""}`}
                     value={travel.tripEndDate || ""}
@@ -3369,6 +3437,7 @@ export default function NewCustomerForm() {
                 >
                   <select
                     id="coverageType"
+                    {...invalidField("coverageType", errors)}
                     className={`form-control ${errors.coverageType ? "error" : ""}`}
                     value={travel.coverageType || ""}
                     onChange={(e) =>
@@ -3539,7 +3608,7 @@ export default function NewCustomerForm() {
 
           {/* ── Policy Information ──────────────────────────────────────── */}
           <div className="form-section">
-            <div className="form-section-title">📋 Policy Information</div>
+            <h2 className="form-section-title">Policy Information</h2>
             <div className="form-grid">
               <Field
                 label="Policy Number"
@@ -3549,6 +3618,7 @@ export default function NewCustomerForm() {
               >
                 <input
                   id="policyNumber"
+                  {...invalidField("policyNumber", errors)}
                   className={`form-control ${errors.policyNumber ? "error" : ""}`}
                   value={base.policyNumber}
                   onChange={upBase("policyNumber")}
@@ -3565,6 +3635,7 @@ export default function NewCustomerForm() {
                   <div style={{ display: "flex", gap: 8 }}>
                     <select
                       id="companyId"
+                      {...invalidField("companyId", errors)}
                       className={`form-control ${errors.companyId ? "error" : ""}`}
                       value={base.companyId}
                       onChange={(e) => {
@@ -3645,6 +3716,7 @@ export default function NewCustomerForm() {
               >
                 <input
                   id="premiumAmount"
+                  {...invalidField("premiumAmount", errors)}
                   className={`form-control ${errors.premiumAmount ? "error" : ""}`}
                   value={base.premiumAmount}
                   onChange={upBase("premiumAmount")}
@@ -3660,6 +3732,7 @@ export default function NewCustomerForm() {
                 >
                   <input
                     id="premiumWithoutGst"
+                    {...invalidField("premiumWithoutGst", errors)}
                     className={`form-control ${errors.premiumWithoutGst ? "error" : ""}`}
                     value={base.premiumWithoutGst}
                     onChange={upBase("premiumWithoutGst")}
@@ -3675,6 +3748,7 @@ export default function NewCustomerForm() {
               >
                 <input
                   id="startDate"
+                  {...invalidField("startDate", errors)}
                   type="date"
                   className={`form-control ${errors.startDate ? "error" : ""}`}
                   value={base.startDate}
@@ -3689,6 +3763,7 @@ export default function NewCustomerForm() {
               >
                 <input
                   id="endDate"
+                  {...invalidField("endDate", errors)}
                   type="date"
                   className={`form-control ${errors.endDate ? "error" : ""}`}
                   value={base.endDate}
@@ -3700,7 +3775,7 @@ export default function NewCustomerForm() {
 
           {/* ── Family Grouping ─────────────────────────────────────── */}
           <div className="form-section">
-            <div className="form-section-title">Family Group</div>
+            <h2 className="form-section-title">Family Group</h2>
             <div className="form-grid">
               <Field label="Family Assignment" name="familyMode">
                 <select
@@ -3729,6 +3804,7 @@ export default function NewCustomerForm() {
                 >
                   <select
                     id="familyGroupId"
+                    {...invalidField("familyGroupId", errors)}
                     className={`form-control ${errors.familyGroupId ? "error" : ""}`}
                     value={family.familyGroupId}
                     onChange={(e) =>
@@ -3755,6 +3831,7 @@ export default function NewCustomerForm() {
                   >
                     <input
                       id="newFamilyName"
+                      {...invalidField("newFamilyName", errors)}
                       className={`form-control ${errors.newFamilyName ? "error" : ""}`}
                       value={family.newFamilyName}
                       onChange={(e) => {
@@ -3780,6 +3857,7 @@ export default function NewCustomerForm() {
                   >
                     <input
                       id="primaryPolicyholderName"
+                      {...invalidField("primaryPolicyholderName", errors)}
                       className={`form-control ${errors.primaryPolicyholderName ? "error" : ""}`}
                       value={family.primaryPolicyholderName}
                       onChange={(e) =>
@@ -3791,9 +3869,9 @@ export default function NewCustomerForm() {
                       placeholder={base.customerName || "Primary member name"}
                     />
                   </Field>
-                  <Field label="Primary Phone" name="primaryPhone">
+                  <Field label="Family phone" name="primaryPhone" error={errors.primaryPhone}>
                     <input
-                      id="primaryPhone"
+                      id="primaryPhone" type="tel" {...invalidField("primaryPhone", errors)}
                       className="form-control"
                       value={family.primaryPhone}
                       onChange={(e) =>
@@ -3802,12 +3880,22 @@ export default function NewCustomerForm() {
                           primaryPhone: e.target.value,
                         }))
                       }
-                      placeholder="Optional"
+                      placeholder="Include country code for international calls"
                     />
+                    <span className="form-hint">Leave blank to use the customer’s main number.</span>
                   </Field>
                 </>
               )}
 
+              {family.mode === "existing" && family.familyGroupId && (
+                <div className="form-group">
+                  <span className="form-label">Family phone</span>
+                  <span>{familyGroups.find(g => g._id === family.familyGroupId)?.primaryPhone || "No number saved"}</span>
+                  <a href={`/dashboard/families/${family.familyGroupId}`} target="_blank" rel="noopener noreferrer">
+                    Manage family contact ↗
+                  </a>
+                </div>
+              )}
               {family.mode !== "none" && (
                 <>
                   <Field label="Member Name" name="familyMemberName">
@@ -3849,7 +3937,7 @@ export default function NewCustomerForm() {
 
           {/* ── Referral & Commission ───────────────────────────────── */}
           <div className="form-section">
-            <div className="form-section-title">Referral &amp; Commission</div>
+            <h2 className="form-section-title">Referral &amp; Commission</h2>
             <div className="form-grid">
               <Field label="Referred By" name="referredById">
                 <select
@@ -3918,6 +4006,7 @@ export default function NewCustomerForm() {
                   >
                     <input
                       id="commissionValue"
+                      {...invalidField("commissionValue", errors)}
                       className={`form-control ${errors.commissionValue ? "error" : ""}`}
                       value={referral.commissionValue}
                       onChange={(e) =>
@@ -3938,6 +4027,7 @@ export default function NewCustomerForm() {
                   >
                     <input
                       id="premiumPaidByAgency"
+                      {...invalidField("premiumPaidByAgency", errors)}
                       className={`form-control ${errors.premiumPaidByAgency ? "error" : ""}`}
                       value={referral.premiumPaidByAgency}
                       onChange={(e) =>
@@ -3953,6 +4043,26 @@ export default function NewCustomerForm() {
               )}
             </div>
           </div>
+
+          <section className="form-section">
+            <h2 className="form-section-title">Customer payments</h2>
+            {editId ? (
+              <a href={`/dashboard/customers/${editId}#payments`} target="_blank" rel="noopener noreferrer">
+                Manage payments and follow-ups ↗
+              </a>
+            ) : (
+              <>
+                <label className="payment-actions">
+                  <input type="checkbox" checked={trackPayment} onChange={event => setTrackPayment(event.target.checked)} />
+                  We paid the premium and the customer owes us
+                </label>
+                {trackPayment && <>
+                  <p className="form-hint">Enter only the amount owed by the customer. Exclude amounts tracked against a referral.</p>
+                  <PaymentFields kind="advance" draft={advance} change={setAdvance} balance={0} />
+                </>}
+              </>
+            )}
+          </section>
 
           {/* ── Actions ────────────────────────────────────────────────── */}
           <div
@@ -3977,7 +4087,7 @@ export default function NewCustomerForm() {
               <X size={15} /> Cancel
             </button>
             {submitError && (
-              <span
+              <span role="alert"
                 style={{
                   color: "var(--status-expired)",
                   fontSize: 13,
@@ -3998,7 +4108,7 @@ export default function NewCustomerForm() {
                 ? "Saving…"
                 : editId
                   ? "Save Changes"
-                  : "Save Customer"}
+                  : "Save policy"}
             </button>
           </div>
         </div>

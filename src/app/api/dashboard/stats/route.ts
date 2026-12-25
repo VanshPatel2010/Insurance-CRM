@@ -52,7 +52,7 @@ export async function GET(request: Request) {
       agentId,
       endDate: { $gte: todayStr, $lte: in30Str },
     })
-      .select('customerName policyNumber type endDate')
+      .select('customerName phone policyNumber type endDate')
       .sort({ endDate: 1 })
       .limit(10)
       .lean(),
@@ -65,6 +65,7 @@ export async function GET(request: Request) {
 
     // 5. Recent 5 customers
     Customer.find({ agentId })
+      .select("customerName type createdAt")
       .sort({ createdAt: -1 })
       .limit(5)
       .lean(),

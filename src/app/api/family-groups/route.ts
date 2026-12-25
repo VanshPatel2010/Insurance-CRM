@@ -1,3 +1,4 @@
+import { familyPhone } from "@/lib/familyPhone";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
@@ -78,6 +79,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const primaryPhone = familyPhone(body?.primaryPhone ?? "");
+  if (primaryPhone === null) return NextResponse.json({ error: "Invalid family phone number." }, { status: 400 });
   const normalizedName = normalizeFamilyName(familyName);
   // Matches legacy docs that do not have normalizedName yet (case-insensitive, collapsed spaces)
   const legacyNameRegex = new RegExp(
@@ -113,7 +116,7 @@ export async function POST(req: NextRequest) {
       familyName,
       normalizedName,
       primaryPolicyholderName,
-      primaryPhone: String(body?.primaryPhone ?? "").trim().slice(0, 25),
+      primaryPhone,
       notes: String(body?.notes ?? "").trim().slice(0, 1000),
     });
 

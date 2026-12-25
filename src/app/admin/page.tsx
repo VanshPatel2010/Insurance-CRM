@@ -1,3 +1,5 @@
+import { agentFields, agentView } from "@/server/agentView";
+import { AccountBoundary } from "@/components/AccountBoundary";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import { connectDB } from "@/lib/mongodb";
@@ -12,22 +14,12 @@ export const metadata = {
 async function getAgents() {
   await connectDB();
   const agents = await Agent.find({})
-    .select("-password")
+    .select(agentFields.join(" "))
     .sort({ createdAt: -1 })
     .lean()
     .exec();
 
-  return agents.map((agent: any) => ({
-    ...agent,
-    _id: agent._id.toString(),
-    createdAt: agent.createdAt ? new Date(agent.createdAt).toISOString() : null,
-    subscriptionStartDate: agent.subscriptionStartDate
-      ? new Date(agent.subscriptionStartDate).toISOString()
-      : null,
-    subscriptionEndDate: agent.subscriptionEndDate
-      ? new Date(agent.subscriptionEndDate).toISOString()
-      : null,
-  }));
+  return agents.map(agentView);
 }
 
 export default async function AdminPage() {
@@ -59,6 +51,7 @@ export default async function AdminPage() {
   const adminCount = agents.filter((a) => a.isAdmin).length;
 
   return (
+    <AccountBoundary agentId={session!.user.id}>
     <div>
       <div className="page-header">
         <div className="page-header-left">
@@ -176,5 +169,6 @@ export default async function AdminPage() {
 
       <AgentsManagementClient initialAgents={agents} />
     </div>
+    </AccountBoundary>
   );
 }

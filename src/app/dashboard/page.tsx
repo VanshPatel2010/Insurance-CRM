@@ -12,7 +12,7 @@ import DashboardClient from "./DashboardClient";
 import { daysUntilExpiry } from "@/lib/utils";
 
 export const metadata = { title: "Dashboard — InsureCRM" };
-export const revalidate = 60;
+export const dynamic = "force-dynamic";
 
 async function getDashboardData(agentIdStr: string) {
   await connectDB();
@@ -38,6 +38,7 @@ async function getDashboardData(agentIdStr: string) {
         $lte: in30.toISOString().slice(0, 10),
       },
     })
+      .select("customerName phone policyNumber type endDate")
       .sort({ endDate: 1 })
       .limit(10)
       .lean(),
@@ -47,7 +48,7 @@ async function getDashboardData(agentIdStr: string) {
         $group: { _id: null, total: { $sum: { $convert: { input: "$premiumAmount", to: "double", onError: 0, onNull: 0 } } } },
       },
     ]),
-    Customer.find({ agentId }).sort({ createdAt: -1 }).limit(8).lean(),
+    Customer.find({ agentId }).select("customerName type createdAt").sort({ createdAt: -1 }).limit(8).lean(),
   ]);
 
   const typeCountMap = Object.fromEntries(
@@ -91,28 +92,9 @@ export default async function DashboardPage() {
     totalPremium,
     recent: recent.map((r: any) => ({
       _id: r._id.toString(),
-      agentId: r.agentId.toString(),
       type: r.type,
       customerName: r.customerName,
-      phone: r.phone,
-      email: r.email,
-      address: r.address,
-      policyNumber: r.policyNumber,
-      premiumAmount: r.premiumAmount,
-      sumInsured: r.sumInsured,
-      startDate: r.startDate,
-      endDate: r.endDate,
-      familyGroupId: r.familyGroupId ? r.familyGroupId.toString() : null,
-      familyMemberName: r.familyMemberName,
-      familyRelationship: r.familyRelationship,
-      referredById: r.referredById ? r.referredById.toString() : null,
-      commissionType: r.commissionType,
-      commissionValue: r.commissionValue,
-      commissionStatus: r.commissionStatus,
-      createdAt:
-        r.createdAt instanceof Date ? r.createdAt.toISOString() : r.createdAt,
-      updatedAt:
-        r.updatedAt instanceof Date ? r.updatedAt.toISOString() : r.updatedAt,
+      createdAt: r.createdAt instanceof Date ? r.createdAt.toISOString() : r.createdAt,
     })),
   };
 

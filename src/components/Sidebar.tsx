@@ -1,28 +1,18 @@
 'use client';
 import { useState, useEffect } from 'react';
+import { navLinks } from './navigation';
+import { isCurrentSection } from '@/lib/policyView';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
-  LayoutDashboard,
-  Users,
-  UserPlus,
   Shield,
-  Handshake,
-  FileText,
   Settings,
   ChevronsLeft,
   ChevronsRight,
   Sun,
   Moon,
+  X,
 } from 'lucide-react';
-
-const navLinks = [
-  { href: '/dashboard',              label: 'Dashboard', icon: LayoutDashboard },
-  { href: '/dashboard/customers',    label: 'Policies',  icon: Users           },
-  { href: '/dashboard/customers/new',label: 'Add Policy',icon: UserPlus        },
-  { href: '/dashboard/referrals',    label: 'Referrals', icon: Handshake       },
-  { href: '/dashboard/claims',       label: 'Claims',    icon: FileText        },
-];
 
 export default function Sidebar() {
   const pathname   = usePathname();
@@ -49,6 +39,22 @@ export default function Sidebar() {
     return () => window.removeEventListener('toggle-sidebar', handleToggle);
   }, []);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const desktop = window.matchMedia('(min-width: 768px)');
+    const close = () => setIsOpen(false);
+    const trigger = document.querySelector<HTMLButtonElement>('.mobile-menu-btn');
+    const background = document.querySelectorAll<HTMLElement>('.main-wrapper, .mobile-tab-bar');
+    document.querySelector<HTMLButtonElement>('.drawer-close')?.focus();
+    background.forEach(element => { element.inert = true; });
+    desktop.addEventListener('change', close);
+    return () => {
+      desktop.removeEventListener('change', close);
+      background.forEach(element => { element.inert = false; });
+      trigger?.focus();
+    };
+  }, [isOpen]);
+
   // Close mobile drawer on route change
   useEffect(() => { setIsOpen(false); }, [pathname]);
 
@@ -69,8 +75,7 @@ export default function Sidebar() {
     localStorage.setItem('theme', next ? 'dark' : 'light');
   }
 
-  // On desktop, don't show collapsed sidebar (it uses the drawer pattern instead)
-  const isCollapsed = collapsed && mounted;
+  const isCollapsed = collapsed && mounted && !isOpen;
 
   return (
     <>
@@ -78,7 +83,9 @@ export default function Sidebar() {
         className={`sidebar-overlay${isOpen ? ' active' : ''}`.trim()}
         onClick={() => setIsOpen(false)}
       />
-      <aside className={[
+      <aside id="agent-navigation" aria-label="Agent navigation"
+        onKeyDown={event => { if (event.key === 'Escape') setIsOpen(false); }}
+        className={[
         'sidebar',
         isOpen ? 'mobile-open' : '',
         isCollapsed ? 'collapsed' : '',
@@ -91,24 +98,27 @@ export default function Sidebar() {
           </div>
           {!isCollapsed && (
             <>
-              <h1>InsureCRM</h1>
+              <strong className="agency-brand">InsureCRM</strong>
               <p>Agent Management System</p>
             </>
           )}
         </div>
 
+        {isOpen && (
+          <button type="button" className="drawer-close" aria-label="Close navigation" onClick={() => setIsOpen(false)}>
+            <X size={18} />
+          </button>
+        )}
+
         {/* Nav */}
         <nav className="sidebar-nav">
           {!isCollapsed && <span className="nav-section-label">Navigation</span>}
           {navLinks.map(({ href, label, icon: Icon }) => {
-            const isActive =
-              href === '/dashboard'
-                ? pathname === '/dashboard'
-                : pathname.startsWith(href) &&
-                  !(href === '/dashboard/customers' && pathname === '/dashboard/customers/new');
+            const isActive = isCurrentSection(pathname, href);
             return (
               <Link
                 key={href}
+                aria-current={isActive ? "page" : undefined}
                 href={href}
                 title={label}
                 onClick={() => setIsOpen(false)}
@@ -123,6 +133,7 @@ export default function Sidebar() {
           {!isCollapsed && <span className="nav-section-label">Account</span>}
           <Link
             href="/dashboard/settings"
+            aria-current={pathname === '/dashboard/settings' ? 'page' : undefined}
             title="Settings"
             onClick={() => setIsOpen(false)}
             className={`nav-link${pathname.startsWith('/dashboard/settings') ? ' active' : ''}`.trim()}
@@ -139,7 +150,7 @@ export default function Sidebar() {
             onClick={toggleDark}
             className="sidebar-collapse-btn"
             title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            aria-label="Toggle dark mode"
+            aria-label="Toggle dark mode" aria-pressed={isDark}
           >
             {isDark
               ? <Sun  size={15} style={{ flexShrink: 0 }} />
@@ -157,7 +168,7 @@ export default function Sidebar() {
             onClick={toggleCollapse}
             className="sidebar-collapse-btn collapse-toggle-btn"
             title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            aria-label="Toggle sidebar collapse"
+            aria-label="Toggle sidebar collapse" aria-expanded={!isCollapsed}
           >
             {isCollapsed
               ? <ChevronsRight size={15} style={{ flexShrink: 0 }} />

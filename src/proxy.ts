@@ -1,0 +1,28 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getToken } from "next-auth/jwt";
+import { trustedOrigin } from "@/server/authSecurity";
+
+export async function proxy(req: NextRequest) {
+  const { pathname } = req.nextUrl;
+  if (pathname.startsWith("/api/")) {
+    if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+      const origin = req.headers.get("origin");
+      const expected = process.env.NODE_ENV === "production" ? trustedOrigin() : req.nextUrl.origin;
+      if (req.headers.get("sec-fetch-site") === "cross-site" || (origin && origin !== expected) ||
+          (!origin && (req.headers.has("cookie") || req.headers.has("sec-fetch-site")))) {
+        return NextResponse.json({ error: "Invalid request origin" }, { status: 403 });
+      }
+    }
+  } else {
+    // The server session callback rechecks current permissions against MongoDB.
+    const token = await getToken({ req });
+    if (!token?.id) return NextResponse.redirect(new URL("/login", req.url));
+    if (pathname.startsWith("/admin") && !token.isAdmin)
+      return NextResponse.redirect(new URL("/dashboard", req.url));
+  }
+  const response = NextResponse.next();
+  response.headers.set("Cache-Control", "private, no-store");
+  return response;
+}
+
+export const config = { matcher: ["/api/:path*", "/dashboard/:path*", "/admin/:path*"] };

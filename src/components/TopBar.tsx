@@ -1,5 +1,7 @@
 "use client";
-import { usePathname, useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
+import { expiryPreview } from "@/lib/policyView";
+import { usePathname } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
 import { useState, useEffect } from "react";
 import Link from "next/link";
@@ -48,6 +50,7 @@ function getPageMeta(pathname: string): {
       ],
     };
   }
+  if (pathname === "/dashboard/customers/new") return pageTitles[pathname];
   if (pathname.match(/^\/dashboard\/customers\/[^/]+$/)) {
     return {
       title: "Policy Detail",
@@ -93,12 +96,15 @@ function getPageMeta(pathname: string): {
 
 export default function TopBar() {
   const pathname = usePathname();
-  const router   = useRouter();
+  const cache = useQueryClient();
+
   const { data: session } = useSession();
+  const workspacePage = pathname === "/dashboard" || pathname === "/dashboard/customers"
+    || pathname === "/dashboard/customers/new";
   const { title, subtitle, crumbs } = getPageMeta(pathname);
 
   const [dateStr,       setDateStr]       = useState<string>("");
-  const [expiringCount, setExpiringCount] = useState<number>(0);
+  const [expiringCount, setExpiringCount] = useState<number | null>(null);
 
   useEffect(() => {
     const now = new Date();
@@ -123,8 +129,10 @@ export default function TopBar() {
   }, []);
 
   async function handleLogout() {
+    await cache.cancelQueries();
+    cache.clear();
     await signOut({ redirect: false });
-    router.push("/login");
+    window.location.replace("/login");
   }
 
   // Initials avatar from name
@@ -144,7 +152,8 @@ export default function TopBar() {
         <button
           className="mobile-menu-btn"
           onClick={() => window.dispatchEvent(new Event("toggle-sidebar"))}
-          aria-label="Toggle Navigation"
+          aria-controls="agent-navigation"
+          aria-label="Open navigation"
         >
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
             <line x1="3" y1="12" x2="21" y2="12" />
@@ -190,10 +199,10 @@ export default function TopBar() {
             </nav>
           ) : (
             <h2 style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {title}
+              {workspacePage ? session?.user?.agencyName || "InsureCRM" : title}
             </h2>
           )}
-          {subtitle && !crumbs && (
+          {subtitle && !crumbs && !workspacePage && (
             <p style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {subtitle}
             </p>
@@ -214,12 +223,12 @@ export default function TopBar() {
         <Link
           href="/dashboard/customers?filter=expiring"
           className="topbar-bell"
-          title={expiringCount > 0 ? `${expiringCount} policies expiring soon` : "No upcoming expirations"}
-          aria-label="Expiring policies"
+          title="View expiring policies"
+          aria-label={expiringCount === null ? "Expiring policies" : `${expiryPreview(expiringCount)} expiring policies`}
         >
           <Bell size={16} />
-          {expiringCount > 0 && (
-            <span className="bell-badge">{expiringCount > 99 ? "99+" : expiringCount}</span>
+          {expiringCount !== null && expiringCount > 0 && (
+            <span className="bell-badge">{expiryPreview(expiringCount)}</span>
           )}
         </Link>
 

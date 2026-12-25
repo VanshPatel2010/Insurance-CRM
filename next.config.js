@@ -56,15 +56,8 @@ const nextConfig = {
       },
 
       {
-        // Cache API routes for a short window — prevents redundant DB calls
-        // on rapid re-renders. Override per-route if stricter freshness required.
-        source: '/api/dashboard/(.*)',
-        headers: [
-          {
-            key: 'Cache-Control',
-            value: 'private, max-age=30, stale-while-revalidate=60',
-          },
-        ],
+        source: '/:section(api|dashboard|admin)/:path*',
+        headers: [{ key: 'Cache-Control', value: 'private, no-store' }],
       },
     ];
   },

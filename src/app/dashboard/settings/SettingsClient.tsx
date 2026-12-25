@@ -1,5 +1,6 @@
 "use client";
 
+import { signOut } from "next-auth/react";
 import { useState, useEffect } from "react";
 import { User, Shield, Moon, Save, CheckCircle } from "lucide-react";
 
@@ -80,8 +81,8 @@ export default function SettingsClient() {
       setPasswordError("New passwords do not match");
       return;
     }
-    if (passwordData.newPassword.length < 6) {
-      setPasswordError("Password must be at least 6 characters");
+    if (passwordData.newPassword.length < 8) {
+      setPasswordError("Password must be at least 8 characters");
       return;
     }
 
@@ -99,7 +100,8 @@ export default function SettingsClient() {
       if (res.ok) {
         setPasswordMessage("Password updated successfully");
         setPasswordData({ currentPassword: "", newPassword: "", confirmPassword: "" });
-        setTimeout(() => setPasswordMessage(""), 3000);
+        await signOut({ redirect: false });
+        window.location.replace("/login");
       } else {
         setPasswordError(data.error || "Failed to update password");
       }
@@ -228,17 +230,18 @@ export default function SettingsClient() {
                   </div>
                   <div className="form-group">
                     <label className="form-label">New Password <span className="required">*</span></label>
-                    <input type="password" className="form-control" value={passwordData.newPassword} onChange={e => setPasswordData({...passwordData, newPassword: e.target.value})} required minLength={6} />
+                    <input type="password" className="form-control" value={passwordData.newPassword} onChange={e => setPasswordData({...passwordData, newPassword: e.target.value})} required minLength={8} />
                   </div>
                   <div className="form-group">
                     <label className="form-label">Confirm New Password <span className="required">*</span></label>
-                    <input type="password" className="form-control" value={passwordData.confirmPassword} onChange={e => setPasswordData({...passwordData, confirmPassword: e.target.value})} required minLength={6} />
+                    <input type="password" className="form-control" value={passwordData.confirmPassword} onChange={e => setPasswordData({...passwordData, confirmPassword: e.target.value})} required minLength={8} />
                   </div>
 
                   <div style={{ marginTop: 8 }}>
                     {passwordError && <div className="alert alert-danger" style={{ padding: "8px 12px", marginBottom: 12 }}>{passwordError}</div>}
                     {passwordMessage && <div className="alert" style={{ background: "var(--status-active-bg)", color: "var(--status-active)", border: "1px solid #a7e3be", padding: "8px 12px", marginBottom: 12 }}>{passwordMessage}</div>}
                     
+                    <p className="form-hint">Use at least 8 characters and at most 72 bytes. Updating your password signs you out on all devices.</p>
                     <button type="submit" className="btn btn-primary" disabled={savingPassword}>
                       <Shield size={16} /> {savingPassword ? "Updating..." : "Update Password"}
                     </button>

@@ -22,12 +22,13 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
-  RefreshCw,
   Users,
   Building2,
 } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { formatDistanceToNow } from "date-fns";
+import { PageHeader, Dialog, QueryError } from "@/components/Workspace";
+import { money, todayIndia } from "@/lib/customerPayments";
+import { policyFilter } from "@/lib/policyView";
 
 type FilterType = "all" | PolicyType;
 type FilterStatus = "all" | "Active" | "Expired" | "Expiring Soon";
@@ -42,21 +43,40 @@ function yearRange(year: number) {
   };
 }
 
+function BalanceLink({ policy }: { policy: CustomerDoc }) {
+  const account = policy.customerAccount;
+  if (account?.balance == null) return null;
+  const today = todayIndia();
+  const due = account.due || "";
+  const label = due < today ? "Overdue" : due === today ? "Due today" : "Due";
+  return (
+    <Link className="balance-link" href={`/dashboard/customers/${policy._id}#payments`}
+      onClick={event => event.stopPropagation()}>
+      {account.balance > 0 ? `${money(account.balance)} · ${label} ${formatDate(due)}` : "Settled"}
+    </Link>
+  );
+}
+
 export default function CustomersContent() {
   const searchParams = useSearchParams();
+  const type = policyFilter(searchParams.get("type"));
+  const status = searchParams.get("filter") === "expiring" ? "Expiring Soon" : "all";
+  return <PolicyResults key={`${type}-${status}`} type={type} status={status} />;
+}
+
+function PolicyResults({ type, status }: { type: FilterType; status: FilterStatus }) {
   const queryClient  = useQueryClient();
   const router       = useRouter();
 
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
-  const [typeFilter, setTypeFilter] = useState<FilterType>("all");
-  const [statusFilter, setStatusFilter] = useState<FilterStatus>(
-    searchParams.get("filter") === "expiring" ? "Expiring Soon" : "all",
-  );
+  const [typeFilter, setTypeFilter] = useState<FilterType>(type);
+  const [statusFilter, setStatusFilter] = useState<FilterStatus>(status);
   const [premiumRangeMode, setPremiumRangeMode] =
     useState<PremiumRangeMode>("current-year");
   const [premiumRange, setPremiumRange] = useState(yearRange(CURRENT_YEAR));
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
+  const [payments, setPayments] = useState("");
   const [groupByFamily, setGroupByFamily] = useState(false);
 
   // Debounced search val for the query key
@@ -74,23 +94,22 @@ export default function CustomersContent() {
     }, 400);
   }
 
+  const listKey = ["customers", { page, search: debouncedSearch, typeFilter, statusFilter, payments: payments || undefined }];
   // React Query Fetcher
-  const { data, dataUpdatedAt, isFetching, refetch, isError, error } = useQuery(
+  const { data, dataUpdatedAt, isFetching, refetch, isError } = useQuery(
     {
-      queryKey: [
-        "customers",
-        { page, search: debouncedSearch, typeFilter, statusFilter },
-      ],
+      queryKey: listKey,
       queryFn: async () => {
         return getAllCustomers({
           search: debouncedSearch || undefined,
+          payments: payments || undefined,
           type: typeFilter !== "all" ? typeFilter : undefined,
           status: statusFilter !== "all" ? statusFilter : undefined,
           page: page,
           limit: 20,
         });
       },
-      staleTime: Infinity, // On-Demand Caching
+      staleTime: 0,
     },
   );
 
@@ -116,16 +135,10 @@ export default function CustomersContent() {
     onMutate: async (deletedId) => {
       // Optimistic UI update
       await queryClient.cancelQueries({ queryKey: ["customers"] });
-      const previousData = queryClient.getQueryData([
-        "customers",
-        { page, search: debouncedSearch, typeFilter, statusFilter },
-      ]);
+      const previousData = queryClient.getQueryData(listKey);
 
       queryClient.setQueryData(
-        [
-          "customers",
-          { page, search: debouncedSearch, typeFilter, statusFilter },
-        ],
+        listKey,
         (old: any) => {
           if (!old) return old;
           return {
@@ -140,14 +153,10 @@ export default function CustomersContent() {
     onError: (err, deletedId, context) => {
       if (context?.previousData) {
         queryClient.setQueryData(
-          [
-            "customers",
-            { page, search: debouncedSearch, typeFilter, statusFilter },
-          ],
+          listKey,
           context.previousData,
         );
       }
-      alert("Failed to delete customer");
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["customers"] });
@@ -168,14 +177,16 @@ export default function CustomersContent() {
   }
 
   function clearFilters() {
+    clearTimeout(searchTimer.current);
     setSearch("");
+    setPayments("");
     setDebouncedSearch("");
     setTypeFilter("all");
     setStatusFilter("all");
     setPage(1);
   }
 
-  const hasFilters = search || typeFilter !== "all" || statusFilter !== "all";
+  const hasFilters = payments || search || typeFilter !== "all" || statusFilter !== "all";
   const customers = data?.customers || [];
   const total = data?.total || 0;
   const totalPages = data?.totalPages || 1;
@@ -188,6 +199,7 @@ export default function CustomersContent() {
         id: family._id,
         familyName: family.familyName,
         primaryPolicyholderName: family.primaryPolicyholderName,
+        primaryPhone: family.primaryPhone,
         policies: [],
         totalPremium: 0,
         renewalAlerts: 0,
@@ -201,140 +213,17 @@ export default function CustomersContent() {
   }, []);
   const ungroupedPolicies = customers.filter((policy: any) => !policy.familyGroupId?._id);
 
-  return (
-    <div>
-      <div className="page-header">
-        <div className="page-header-left">
-          <h1>Customers</h1>
-          <p>
-            {total} total customer{total !== 1 ? "s" : ""}
-          </p>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "8px",
-              color: "var(--text-muted)",
-              fontSize: 13,
-            }}
-          >
-            <span suppressHydrationWarning>
-              {dataUpdatedAt
-                ? `Last synced ${formatDistanceToNow(dataUpdatedAt)} ago`
-                : "Synced"}
-            </span>
-            <button
-              onClick={() => refetch()}
-              className="btn btn-ghost btn-sm"
-              disabled={isFetching}
-              title="Force Refresh Cache"
-            >
-              <RefreshCw size={14} className={isFetching ? "spin" : ""} />
-            </button>
-          </div>
-          <Link href="/dashboard/customers/new" className="btn btn-primary">
-            <Plus size={16} /> Add New Customer
-          </Link>
-        </div>
-      </div>
+  const selected = customers.find(policy => policy._id === deleteConfirm);
 
-      <div className="card" style={{ marginBottom: 18 }}>
-        <div className="card-header">
-          <span className="card-title">
-            <Building2 size={15} style={{ color: "var(--primary)" }} />
-            Premium by Company
-          </span>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button
-              className={`btn btn-sm ${premiumRangeMode === "current-year" ? "btn-primary" : "btn-ghost"}`}
-              onClick={() => setQuickPremiumRange("current-year")}
-            >
-              Current Year
-            </button>
-            <button
-              className={`btn btn-sm ${premiumRangeMode === "previous-year" ? "btn-primary" : "btn-ghost"}`}
-              onClick={() => setQuickPremiumRange("previous-year")}
-            >
-              Previous Year
-            </button>
-            <button
-              className={`btn btn-sm ${premiumRangeMode === "all-time" ? "btn-primary" : "btn-ghost"}`}
-              onClick={() => setQuickPremiumRange("all-time")}
-            >
-              All Time
-            </button>
-            <button
-              className={`btn btn-sm ${premiumRangeMode === "custom" ? "btn-primary" : "btn-ghost"}`}
-              onClick={() => setPremiumRangeMode("custom")}
-            >
-              Custom
-            </button>
-          </div>
-        </div>
-        <div className="card-body">
-          {premiumRangeMode !== "all-time" && (
-            <div className="filter-bar" style={{ marginBottom: 14 }}>
-              <input
-                className="form-control"
-                style={{ maxWidth: 180 }}
-                type="date"
-                value={premiumRange.from}
-                onChange={(e) => {
-                  setPremiumRangeMode("custom");
-                  setPremiumRange((range) => ({ ...range, from: e.target.value }));
-                }}
-              />
-              <input
-                className="form-control"
-                style={{ maxWidth: 180 }}
-                type="date"
-                value={premiumRange.to}
-                onChange={(e) => {
-                  setPremiumRangeMode("custom");
-                  setPremiumRange((range) => ({ ...range, to: e.target.value }));
-                }}
-              />
-            </div>
-          )}
-          {companySummaryQuery.isFetching && !companySummaryQuery.data ? (
-            <div style={{ color: "var(--text-muted)", padding: "10px 0" }}>
-              Loading company premium summary...
-            </div>
-          ) : companySummaryQuery.isError ? (
-            <div className="alert alert-danger">
-              {(companySummaryQuery.error as Error)?.message ||
-                "Failed to load company premium summary"}
-            </div>
-          ) : companySummaryQuery.data?.rows.length === 0 ? (
-            <div style={{ color: "var(--text-muted)", padding: "10px 0" }}>
-              No premium found for this duration.
-            </div>
-          ) : (
-            <div className="table-wrapper">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Company</th>
-                    <th>Policies</th>
-                    <th>Total Premium</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {companySummaryQuery.data?.rows.map((row) => (
-                    <tr key={row.companyId ?? "unassigned"}>
-                      <td className="td-name">{row.companyName}</td>
-                      <td>{row.policyCount}</td>
-                      <td>{formatCurrency(row.totalPremium)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
+  return (
+    <div className="policy-workspace">
+      <PageHeader title="Policies" busy={isFetching} updated={dataUpdatedAt}
+        subtitle={data ? `${total} ${total === 1 ? "policy" : "policies"}${groupByFamily ? " · Families grouped on this page" : ""}` : isError ? "Results unavailable" : "Loading policies…"}
+        refresh={() => refetch()}>
+        <Link href="/dashboard/customers/new" className="btn btn-primary">
+          <Plus size={16} /> Add policy
+        </Link>
+      </PageHeader>
 
       {/* Filter Bar */}
       <div className="filter-bar">
@@ -346,6 +235,7 @@ export default function CustomersContent() {
             placeholder="Search by name, phone, or policy number…"
             value={search}
             onChange={(e) => handleSearchChange(e.target.value)}
+            aria-label="Search by customer, phone or policy number"
             id="customer-search"
           />
         </div>
@@ -357,6 +247,7 @@ export default function CustomersContent() {
             setTypeFilter(e.target.value as FilterType);
             setPage(1);
           }}
+          aria-label="Policy type"
           id="type-filter"
         >
           <option value="all">All Types</option>
@@ -377,6 +268,7 @@ export default function CustomersContent() {
             setStatusFilter(e.target.value as FilterStatus);
             setPage(1);
           }}
+          aria-label="Policy status"
           id="status-filter"
         >
           <option value="all">All Status</option>
@@ -385,6 +277,14 @@ export default function CustomersContent() {
           <option value="Expired">Expired</option>
         </select>
 
+        <select className="filter-select" aria-label="Customer payments" value={payments}
+          onChange={event => { setPayments(event.target.value); setPage(1); setGroupByFamily(false); }}>
+          <option value="">All policies</option>
+          <option value="all">All payments</option>
+          <option value="due">Due today or overdue</option>
+          <option value="pending">All outstanding</option>
+          <option value="settled">Settled</option>
+        </select>
         {hasFilters && (
           <button className="btn btn-ghost btn-sm" onClick={clearFilters}>
             <X size={14} /> Clear
@@ -393,22 +293,31 @@ export default function CustomersContent() {
 
         <button
           className={`btn btn-sm ${groupByFamily ? "btn-primary" : "btn-ghost"}`}
+          aria-pressed={groupByFamily}
           onClick={() => setGroupByFamily((value) => !value)}
         >
           <Users size={14} /> Group by Family
         </button>
       </div>
 
-      {/* Error state */}
-      {isError && (
-        <div className="alert alert-danger" style={{ marginBottom: 16 }}>
-          <AlertTriangle size={16} />{" "}
-          {(error as Error)?.message || "Failed to load customers"}
+      {(payments === "pending" || payments === "due") && (
+        <p className="form-hint" style={{ marginBottom: 12 }}>
+          Earliest follow-ups first · India time. Open the balance to record a repayment or change the date.
+        </p>
+      )}
+      {mutation.isError && (
+        <div className="alert alert-danger workspace-error" role="alert">
+          Could not delete the policy. Refresh to check its status.
+          <button className="btn btn-ghost" onClick={() => mutation.reset()}>Dismiss</button>
         </div>
       )}
+      {isError && (
+        <QueryError busy={isFetching} retry={() => refetch()}>
+          {data ? "Refresh failed. Showing previous results." : "Could not load policies."}
+        </QueryError>
+      )}
 
-      {/* Loading skeleton */}
-      {isFetching && !data ? (
+      {isError && !customers.length ? null : isFetching && !data ? (
         <div className="table-wrapper">
           <table>
             <thead>
@@ -438,13 +347,15 @@ export default function CustomersContent() {
             <div className="empty-state-icon">🔍</div>
             <h3>
               {total === 0 && !hasFilters
-                ? "No customers yet"
+                ? "No policies yet"
                 : "No results found"}
             </h3>
             <p>
               {total === 0 && !hasFilters
                 ? "Add your first customer policy to get started."
-                : "Try adjusting your search or filter criteria."}
+                : payments
+                  ? "No matching customer payments. Clear other filters or open the policy to check its payment history."
+                  : "Try adjusting your search or filter criteria."}
             </p>
             {total === 0 && !hasFilters && (
               <Link
@@ -452,7 +363,7 @@ export default function CustomersContent() {
                 className="btn btn-primary btn-sm"
                 style={{ marginTop: 14 }}
               >
-                <Plus size={14} /> Add Customer
+                <Plus size={14} /> Add policy
               </Link>
             )}
           </div>
@@ -466,6 +377,7 @@ export default function CustomersContent() {
                   <div className="card-title">{group.familyName}</div>
                   <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
                     Primary: {group.primaryPolicyholderName}
+                    {group.primaryPhone && <a href={`tel:${group.primaryPhone}`}> · {group.primaryPhone}</a>}
                   </div>
                 </div>
                 <Link
@@ -514,19 +426,20 @@ export default function CustomersContent() {
                             <div className="td-muted">
                               {p.familyRelationship || p.phone}
                             </div>
+                            <BalanceLink policy={p} />
                           </td>
                           <td><PolicyBadge type={p.type} /></td>
                           <td style={{ fontFamily: "monospace", fontSize: 13 }}>
                             {p.policyNumber || "—"}
                           </td>
-                          <td>{formatCurrency(p.premiumAmount)}</td>
+                          <td className="policy-amount">{formatCurrency(p.premiumAmount)}</td>
                           <td><StatusBadge status={getStatus(p.endDate)} /></td>
                           <td>
                             <Link
                               href={`/dashboard/customers/${p._id}`}
                               className="btn btn-sm btn-ghost"
                             >
-                              <Eye size={13} />
+                              <Eye size={13} aria-label="View policy" />
                             </Link>
                           </td>
                         </tr>
@@ -550,19 +463,24 @@ export default function CustomersContent() {
                       {ungroupedPolicies.map((p: any) => (
                         <tr key={p._id}>
                           <td>
-                            <div className="td-name">{p.customerName}</div>
-                            <div className="td-muted">{p.phone}</div>
+                            <Link className="td-name" href={`/dashboard/customers/${p._id}`}
+                          onClick={event => event.stopPropagation()}>{p.customerName}</Link>
+                            <div className="td-muted">
+                          <a href={`tel:${/^\d{11,15}$/.test(p.phone) ? "+" : ""}${p.phone}`}
+                            onClick={event => event.stopPropagation()}>{p.phone}</a>
+                        </div>
+                        <BalanceLink policy={p} />
                           </td>
                           <td><PolicyBadge type={p.type} /></td>
                           <td>{p.policyNumber}</td>
-                          <td>{formatCurrency(p.premiumAmount)}</td>
+                          <td className="policy-amount">{formatCurrency(p.premiumAmount)}</td>
                           <td><StatusBadge status={getStatus(p.endDate)} /></td>
                           <td>
                             <Link
                               href={`/dashboard/customers/${p._id}`}
                               className="btn btn-sm btn-ghost"
                             >
-                              <Eye size={13} />
+                              <Eye size={13} aria-label="View policy" />
                             </Link>
                           </td>
                         </tr>
@@ -575,9 +493,8 @@ export default function CustomersContent() {
           )}
         </div>
       ) : (
-        <>
-          <div className="table-wrapper">
-            <table>
+          <div className="table-wrapper policy-results">
+            <table aria-label="Policies">
               <thead>
                 <tr>
                   <th>Customer</th>
@@ -598,12 +515,17 @@ export default function CustomersContent() {
                       className="clickable-row"
                       onClick={() => router.push(`/dashboard/customers/${p._id}`)}
                       style={{
-                        opacity: mutation.variables === p._id ? 0.5 : 1,
+                        opacity: mutation.isPending && mutation.variables === p._id ? 0.5 : 1,
                       }}
                     >
                       <td>
-                        <div className="td-name">{p.customerName}</div>
-                        <div className="td-muted">{p.phone}</div>
+                        <Link className="td-name" href={`/dashboard/customers/${p._id}`}
+                          onClick={event => event.stopPropagation()}>{p.customerName}</Link>
+                        <div className="td-muted">
+                          <a href={`tel:${/^\d{11,15}$/.test(p.phone) ? "+" : ""}${p.phone}`}
+                            onClick={event => event.stopPropagation()}>{p.phone}</a>
+                        </div>
+                        <BalanceLink policy={p} />
                       </td>
                       <td>
                         <PolicyBadge type={p.type} />
@@ -611,7 +533,7 @@ export default function CustomersContent() {
                       <td style={{ fontFamily: "monospace", fontSize: 13 }}>
                         {p.policyNumber || "—"}
                       </td>
-                      <td>{formatCurrency(p.premiumAmount)}</td>
+                      <td className="policy-amount">{formatCurrency(p.premiumAmount)}</td>
                       <td>
                         {formatDate(p.endDate)}
                         {status === "Expiring Soon" && (
@@ -643,6 +565,7 @@ export default function CustomersContent() {
                           <Link
                             href={`/dashboard/customers/${p._id}`}
                             className="btn btn-sm btn-ghost"
+                            aria-label={`View policy ${p.policyNumber || p.customerName}`}
                             title="View"
                           >
                             <Eye size={13} />
@@ -650,15 +573,17 @@ export default function CustomersContent() {
                           <Link
                             href={`/dashboard/customers/new?id=${p._id}`}
                             className="btn btn-sm btn-outline"
+                            aria-label={`Edit policy ${p.policyNumber || p.customerName}`}
                             title="Edit"
                           >
                             <Pencil size={13} />
                           </Link>
                           <button
                             className="btn btn-sm btn-danger"
-                            title="Delete"
+                            aria-label={`Delete policy ${p.policyNumber || p.customerName}`}
+                            title={p.customerAccount?.balance > 0 ? "Settle the customer balance first" : "Delete"}
                             onClick={() => setDeleteConfirm(p._id)}
-                            disabled={mutation.isPending}
+                            disabled={mutation.isPending || p.customerAccount?.balance > 0}
                           >
                             <Trash2 size={13} />
                           </button>
@@ -670,51 +595,145 @@ export default function CustomersContent() {
               </tbody>
             </table>
           </div>
+      )}
 
-          {/* Pagination */}
-          {totalPages > 1 && (
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "center",
-                alignItems: "center",
-                gap: 12,
-                marginTop: 16,
-              }}
+      {/* Pagination */}
+      {customers.length > 0 && totalPages > 1 && (
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "center",
+            alignItems: "center",
+            gap: 12,
+            marginTop: 16,
+          }}
+        >
+          <button
+            className="btn btn-ghost btn-sm"
+            disabled={page <= 1}
+            onClick={() => setPage((p) => p - 1)}
+          >
+            <ChevronLeft size={14} /> Prev
+          </button>
+          <span style={{ fontSize: 13, color: "var(--text-muted)" }}>
+            Page {page} of {totalPages}
+          </span>
+          <button
+            className="btn btn-ghost btn-sm"
+            disabled={page >= totalPages}
+            onClick={() => setPage((p) => p + 1)}
+          >
+            Next <ChevronRight size={14} />
+          </button>
+        </div>
+      )}
+
+      <div className="card" style={{ marginTop: 24 }}>
+        <div className="card-header">
+          <span className="card-title">
+            <Building2 size={15} style={{ color: "var(--primary)" }} />
+            Premium by Company
+          </span>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              className={`btn btn-sm ${premiumRangeMode === "current-year" ? "btn-primary" : "btn-ghost"}`}
+              onClick={() => setQuickPremiumRange("current-year")}
             >
-              <button
-                className="btn btn-ghost btn-sm"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => p - 1)}
-              >
-                <ChevronLeft size={14} /> Prev
-              </button>
-              <span style={{ fontSize: 13, color: "var(--text-muted)" }}>
-                Page {page} of {totalPages}
-              </span>
-              <button
-                className="btn btn-ghost btn-sm"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                Next <ChevronRight size={14} />
-              </button>
+              Current Year
+            </button>
+            <button
+              className={`btn btn-sm ${premiumRangeMode === "previous-year" ? "btn-primary" : "btn-ghost"}`}
+              onClick={() => setQuickPremiumRange("previous-year")}
+            >
+              Previous Year
+            </button>
+            <button
+              className={`btn btn-sm ${premiumRangeMode === "all-time" ? "btn-primary" : "btn-ghost"}`}
+              onClick={() => setQuickPremiumRange("all-time")}
+            >
+              All Time
+            </button>
+            <button
+              className={`btn btn-sm ${premiumRangeMode === "custom" ? "btn-primary" : "btn-ghost"}`}
+              onClick={() => setPremiumRangeMode("custom")}
+            >
+              Custom
+            </button>
+          </div>
+        </div>
+        <div className="card-body">
+          {premiumRangeMode !== "all-time" && (
+            <div className="filter-bar" style={{ marginBottom: 14 }}>
+              <input
+                className="form-control"
+                style={{ maxWidth: 180 }}
+                type="date"
+                aria-label="Premium start date"
+                value={premiumRange.from}
+                onChange={(e) => {
+                  setPremiumRangeMode("custom");
+                  setPremiumRange((range) => ({ ...range, from: e.target.value }));
+                }}
+              />
+              <input
+                className="form-control"
+                style={{ maxWidth: 180 }}
+                type="date"
+                aria-label="Premium end date"
+                value={premiumRange.to}
+                onChange={(e) => {
+                  setPremiumRangeMode("custom");
+                  setPremiumRange((range) => ({ ...range, to: e.target.value }));
+                }}
+              />
             </div>
           )}
-        </>
-      )}
+          {companySummaryQuery.isFetching && !companySummaryQuery.data ? (
+            <div style={{ color: "var(--text-muted)", padding: "10px 0" }}>
+              Loading company premium summary...
+            </div>
+          ) : companySummaryQuery.isError ? (
+            <QueryError busy={companySummaryQuery.isFetching} retry={() => companySummaryQuery.refetch()}>
+              Could not load company premiums.
+            </QueryError>
+          ) : companySummaryQuery.data?.rows.length === 0 ? (
+            <div style={{ color: "var(--text-muted)", padding: "10px 0" }}>
+              No premium found for this duration.
+            </div>
+          ) : (
+            <div className="table-wrapper">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Company</th>
+                    <th>Policies</th>
+                    <th>Total Premium</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {companySummaryQuery.data?.rows.map((row) => (
+                    <tr key={row.companyId ?? "unassigned"}>
+                      <td className="td-name">{row.companyName}</td>
+                      <td>{row.policyCount}</td>
+                      <td>{formatCurrency(row.totalPremium)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* Delete Confirm Modal */}
       {deleteConfirm && (
-        <div
-          className="confirm-overlay"
-          onClick={() => !mutation.isPending && setDeleteConfirm(null)}
-        >
+        <Dialog label="Delete policy" busy={mutation.isPending} close={() => setDeleteConfirm(null)}>
           <div className="confirm-modal" onClick={(e) => e.stopPropagation()}>
-            <h3>Delete Customer?</h3>
+            <h3>Delete policy?</h3>
+            {selected && <p>{selected.customerName} · {selected.policyNumber}</p>}
             <p>
               This will permanently remove the customer record and all policy
-              information. This action cannot be undone.
+              information, including payment history. This action cannot be undone.
             </p>
             <div className="confirm-actions">
               <button
@@ -733,7 +752,7 @@ export default function CustomersContent() {
               </button>
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
       <style
         dangerouslySetInnerHTML={{

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
@@ -17,7 +18,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   await connectDB();
 
   const claim = await Claim.findOne({ _id: id, agentId: session.user.id })
-    .populate("customerId", "customerName policyNumber type")
+    .populate({ path: "customerId", select: "customerName policyNumber type", match: { agentId: session.user.id } })
     .lean();
 
   if (!claim) {
@@ -41,29 +42,29 @@ export async function PUT(req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const { newNote, ...updateFields } = body;
+  const parsed = z.object({
+    status: z.enum(["Filed", "Under Review", "Approved", "Settled", "Rejected"]).optional(),
+    settledAmount: z.string().trim().regex(/^(?:\d+(?:\.\d{1,2})?)?$/).optional(),
+    newNote: z.string().trim().min(1).max(4000).optional(),
+    description: z.string().trim().max(4000).optional(),
+    claimDate: z.iso.date().optional(),
+    claimNumber: z.string().trim().min(1).max(200).optional(),
+    claimAmount: z.string().trim().regex(/^\d+(?:\.\d{1,2})?$/).optional(),
+  }).strict().safeParse(body);
+  if (!parsed.success || !Object.keys(parsed.data).length)
+    return NextResponse.json({ error: "Invalid claim update" }, { status: 400 });
+  const { newNote, ...updateFields } = parsed.data;
 
   const { id } = await params;
   await connectDB();
   
-  const claim = await Claim.findOne({ _id: id, agentId: session.user.id });
-  if (!claim) {
-    return NextResponse.json({ error: "Claim not found" }, { status: 404 });
-  }
-
-  if (newNote) {
-    claim.notes.push({ text: newNote });
-  }
-
-  Object.assign(claim, updateFields);
-  claim.updatedAt = new Date();
-
-  await claim.save();
-
-  const updatedClaim = await Claim.findById(claim._id)
-    .populate("customerId", "customerName policyNumber type")
-    .lean();
-
+  const updatedClaim = await Claim.findOneAndUpdate(
+    { _id: id, agentId: session.user.id },
+    { $set: { ...updateFields, updatedAt: new Date() },
+      ...(newNote ? { $push: { notes: { text: newNote } } } : {}) },
+    { returnDocument: "after", runValidators: true },
+  ).populate({ path: "customerId", select: "customerName policyNumber type", match: { agentId: session.user.id } }).lean();
+  if (!updatedClaim) return NextResponse.json({ error: "Claim not found" }, { status: 404 });
   return NextResponse.json(updatedClaim);
 }
 

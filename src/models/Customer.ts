@@ -1,6 +1,18 @@
 import mongoose from 'mongoose';
 
+const AccountSchema = new mongoose.Schema({
+  revision: { type: Number, required: true, min: 1 },
+  balance: { type: Number, required: true, min: 0 },
+  due: String,
+  entries: [new mongoose.Schema({
+    kind: { type: String, enum: ['advance', 'receipt', 'followUp', 'reverse'], required: true },
+    mode: String, reference: String,
+    paise: Number, date: String, due: String, note: String, recordedAt: String, reverses: Number,
+  }, { _id: false })],
+}, { _id: false });
+
 const CustomerSchema = new mongoose.Schema({
+  customerAccount: { type: AccountSchema, default: undefined },
   agentId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Agent',
@@ -95,6 +107,10 @@ const CustomerSchema = new mongoose.Schema({
 
 
 
+CustomerSchema.index({ agentId: 1, 'customerAccount.due': 1 }, {
+  partialFilterExpression: { 'customerAccount.balance': { $gt: 0 } },
+});
+
 // Compound indexes for fast, scoped queries
 CustomerSchema.index({ agentId: 1, type: 1 });
 CustomerSchema.index({ agentId: 1, endDate: 1 });
@@ -107,6 +123,13 @@ CustomerSchema.index({ agentId: 1, referredById: 1 });
 
 CustomerSchema.index({ agentId: 1, familyGroupId: 1, endDate: 1 });
 CustomerSchema.index({ agentId: 1, referredById: 1, startDate: -1 });
+
+// Next.js can reload this file while Mongoose still holds a pre-ledger model.
+// A stale strict schema silently discards customerAccount during inserts and updates.
+const cached = mongoose.models.Customer;
+if (cached && !cached.schema.path('customerAccount.entries.reference')) {
+  mongoose.deleteModel('Customer');
+}
 
 export default mongoose.models.Customer ||
   mongoose.model('Customer', CustomerSchema);

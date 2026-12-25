@@ -5,27 +5,7 @@ import { connectDB } from '@/lib/mongodb';
 import Agent from '@/models/Agent';
 import { sendVerificationEmail } from '@/lib/email';
 
-/**
- * Rate limit signup attempts to prevent account spam.
- * Uses IP address as the key; falls back gracefully if Redis is unavailable.
- */
-async function enforceSignupRateLimit(request) {
-  if (!process.env.UPSTASH_REDIS_REST_URL) return;
-  try {
-    const { loginRateLimit } = await import('@/lib/rateLimit');
-    const ip =
-      request.headers.get('x-forwarded-for')?.split(',')[0].trim() ||
-      request.headers.get('x-real-ip') ||
-      'unknown';
-    const { success } = await loginRateLimit.limit(`signup_${ip}`);
-    if (!success) {
-      throw Object.assign(new Error('Too many signup attempts. Please wait before trying again.'), { status: 429 });
-    }
-  } catch (err) {
-    if (err.status === 429) throw err;
-    console.warn('[Signup Rate Limit Error]', err);
-  }
-}
+import { authAllowed, tokenDigest, validPassword } from "@/server/authSecurity";
 
 export async function POST(request) {
   try {
@@ -33,7 +13,7 @@ export async function POST(request) {
     const { name, email, password, agencyName, phone } = body;
 
     // ── 1. Validate required fields ─────────────────────────────────────────
-    if (!name || !email || !password || !agencyName || !phone) {
+    if (![name, email, password, agencyName, phone].every(v => typeof v === "string" && v.trim())) {
       return NextResponse.json(
         { success: false, message: 'All fields (name, email, password, agencyName, phone) are required.' },
         { status: 400 }
@@ -49,15 +29,16 @@ export async function POST(request) {
       );
     }
 
-    if (password.length < 8) {
+    if (!validPassword(password)) {
       return NextResponse.json(
-        { success: false, message: 'Password must be at least 8 characters.' },
+        { success: false, message: 'Password must be at least 8 characters and at most 72 bytes.' },
         { status: 400 }
       );
     }
 
     // ── 2. Rate limit signup attempts ──────────────────────────────────────
-    await enforceSignupRateLimit(request);
+    if (!await authAllowed("signup", request.headers, email))
+      return NextResponse.json({ success: false, message: "Try again later." }, { status: 429 });
 
     // ── 3. Connect to MongoDB ────────────────────────────────────────────────
     await connectDB();
@@ -85,7 +66,7 @@ export async function POST(request) {
       agencyName: agencyName.trim(),
       phone: phone.trim(),
       licenseNumber: body.licenseNumber?.trim() || null,
-      verificationToken,
+      verificationToken: tokenDigest(verificationToken),
       verificationTokenExpires,
     });
 
@@ -134,7 +115,7 @@ export async function POST(request) {
       );
     }
 
-    console.error('[Signup Error]', error);
+    console.error('[Signup Error]');
     return NextResponse.json(
       { success: false, message: 'Internal server error. Please try again later.' },
       { status: 500 }
