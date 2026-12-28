@@ -27,7 +27,20 @@ jobs:
             sleep 1
           done
           docker exec crm-mongo mongosh --quiet --eval 'rs.initiate({_id:"test",members:[{_id:0,host:"127.0.0.1:27017"}]})'
-          docker exec crm-mongo mongosh --quiet --eval 'assert.soon(() => db.hello().isWritablePrimary)'
+                    for attempt in {1..30}; do
+            if docker exec crm-mongo mongosh --quiet --eval \
+              'quit(db.hello().isWritablePrimary ? 0 : 1)'; then
+              echo "MongoDB replica set is ready"
+              break
+            fi
+
+            if [ "$attempt" -eq 30 ]; then
+              echo "MongoDB replica set failed to become ready"
+              exit 1
+            fi
+
+            sleep 1
+          done
       - run: npm run lint && npm run typecheck
       - run: npm test
         env:
