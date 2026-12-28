@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
-import { trustedOrigin } from "@/server/trustedOrigin";
+import { trustedOrigins } from "@/server/trustedOrigin";
 
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
@@ -10,8 +10,8 @@ export async function proxy(req: NextRequest) {
       // Next normalizes 127.0.0.1 to localhost in nextUrl. Honor the configured
       // canonical origin in development too when one is provided.
       const expected = process.env.NODE_ENV === "production" || process.env.NEXTAUTH_URL
-        ? trustedOrigin() : req.nextUrl.origin;
-      if (req.headers.get("sec-fetch-site") === "cross-site" || (origin && origin !== expected) ||
+        ? trustedOrigins() : [req.nextUrl.origin];
+      if (req.headers.get("sec-fetch-site") === "cross-site" || (origin && !expected.includes(origin)) ||
           (!origin && (req.headers.has("cookie") || req.headers.has("sec-fetch-site")))) {
         return NextResponse.json({ error: "Invalid request origin" }, { status: 403 });
       }
