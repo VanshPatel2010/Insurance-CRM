@@ -1,8 +1,6 @@
-/* Google Fonts @import removed — font is now self-hosted via next/font/google in layout.tsx.
-   This eliminates the render-blocking external stylesheet and ~300ms DNS+connect overhead. */
-
 /* ─── CSS Variables ──────────────────────────────────────────────────────────── */
 :root {
+  --font-inter: "Inter Variable", system-ui, sans-serif;
   --primary: #176B87;
   --primary-dark: #15324B;
   --primary-light: #E6F1F4;
@@ -76,7 +74,7 @@
 html { font-size: 16px; -webkit-font-smoothing: antialiased; }
 
 body {
-  /* Use the CSS variable injected by next/font — falls back to system-ui stack */
+  /* Inter is bundled locally with a system font fallback. */
   font-family: var(--font-inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
   background: var(--bg);
   color: var(--text);
@@ -2637,4 +2635,23 @@ body:has(.workspace-dialog[open]) { overflow: hidden; }
 @media (min-width: 768px) {
   .policy-editor .form-grid:has(#phone) { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
   .policy-editor .form-grid:has(#phone) > .form-group:has(#phone) { grid-column: auto; }
+}
+
+.policy-export { display:grid; gap:16px; padding:24px; width:min(460px, calc(100vw - 28px)); }
+.export-dates { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); }
+.policy-export .form-group { min-width:0; margin:0; font-weight:600; }
+.policy-export .form-hint, .ledger-list .form-hint { font-size:.85rem; line-height:1.5; }
+.ledger-nav { display:flex; gap:24px; border-bottom:1px solid var(--border); margin-bottom:18px; }
+.ledger-nav a { padding:12px 4px; color:var(--text-muted); font-weight:600; border-bottom:3px solid transparent; }
+.ledger-nav a[aria-current] { color:var(--primary); border-color:currentColor; }
+.ledger-row { display:grid; grid-template-columns:minmax(0,1fr) auto 18px; gap:14px; padding:16px 20px; align-items:center; color:var(--text); border-top:1px solid var(--border); }
+.ledger-row:hover, .ledger-row:focus-visible { background:color-mix(in srgb,var(--primary) 7%,var(--surface)); }
+.ledger-row span { display:grid; gap:4px; overflow-wrap:anywhere; }
+.ledger-row span + span { text-align:right; font-variant-numeric:tabular-nums; }
+.ledger-row small, .ledger-row svg { color:var(--text-muted); }
+.ledger-row .ledger-urgent { color:var(--status-expired, #b33c24); font-weight:600; }
+.ledger-list .card-header { flex-wrap:wrap; gap:8px; }
+@media(max-width:520px) {
+  .ledger-row { padding:14px 12px; gap:8px; grid-template-columns:minmax(0,1fr) minmax(0,44%) 16px; }
+  .mobile-tab-bar .mobile-tab { font-size:clamp(9px,2.6vw,10.5px); }
 }

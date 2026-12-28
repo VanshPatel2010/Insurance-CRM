@@ -25,27 +25,25 @@ export default function SettingsClient() {
   const [passwordError, setPasswordError] = useState("");
 
   // Preferences state
-  const [isDarkMode, setIsDarkMode] = useState(false);
+  const [isDarkMode, setIsDarkMode] = useState(() =>
+    typeof document !== "undefined" && document.documentElement.dataset.theme === "dark");
 
   useEffect(() => {
-    fetchProfile();
-    const theme = localStorage.getItem("theme");
-    setIsDarkMode(theme === "dark" || (!theme && window.matchMedia("(prefers-color-scheme: dark)").matches));
-  }, []);
-
-  const fetchProfile = async () => {
-    try {
-      const res = await fetch("/api/settings/profile");
-      if (res.ok) {
-        const data = await res.json();
-        setProfile(data);
+    async function fetchProfile() {
+      try {
+        const res = await fetch("/api/settings/profile");
+        if (res.ok) {
+          const data = await res.json();
+          setProfile(data);
+        }
+      } catch (err) {
+        console.error("Failed to fetch profile", err);
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      console.error("Failed to fetch profile", err);
-    } finally {
-      setLoading(false);
     }
-  };
+    void fetchProfile();
+  }, []);
 
   const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();

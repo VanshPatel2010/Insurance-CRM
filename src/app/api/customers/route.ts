@@ -1,4 +1,9 @@
-import { emptyAccount, postPayment, todayIndia } from "@/lib/customerPayments";
+import { maxExportRows, maxServerPdfBytes } from "@/lib/reportLimits";
+import { reportRateLimit } from "@/lib/rateLimit";
+import { referralTransaction } from "@/server/referralTransaction";
+import { exportRange, policyHeader, policyRow } from "@/lib/policyCsv";
+import { renewalWindow } from "@/lib/businessDates";
+import { emptyAccount, postPayment } from "@/lib/customerPayments";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
@@ -48,21 +53,19 @@ export async function GET(req: NextRequest) {
     ];
   }
 
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const in30 = new Date(today.getTime() + 30 * 24 * 60 * 60 * 1000);
+  const { today, soon: in30 } = renewalWindow();
 
   if (status === "Active") {
     // endDate as string comparison: greater than today in YYYY-MM-DD form
-    filter.endDate = { $gt: today.toISOString().split("T")[0] };
+    filter.endDate = { $gt: today };
     // Exclude expiring-soon from "Active" filter
-    filter.$and = [{ endDate: { $gt: in30.toISOString().split("T")[0] } }];
+    filter.$and = [{ endDate: { $gt: in30 } }];
   } else if (status === "Expired") {
-    filter.endDate = { $lt: today.toISOString().split("T")[0] };
+    filter.endDate = { $lt: today };
   } else if (status === "Expiring Soon") {
     filter.endDate = {
-      $gte: today.toISOString().split("T")[0],
-      $lte: in30.toISOString().split("T")[0],
+      $gte: today,
+      $lte: in30,
     };
   }
 
@@ -70,8 +73,80 @@ export async function GET(req: NextRequest) {
   const outstanding = payments === "pending" || payments === "due";
   if (payments === "all") filter["customerAccount.revision"] = { $gt: 0 };
   if (outstanding) filter["customerAccount.balance"] = { $gt: 0 };
-  if (payments === "due") filter["customerAccount.due"] = { $lte: todayIndia() };
+  if (payments === "due") filter["customerAccount.due"] = { $lte: today };
   if (payments === "settled") filter["customerAccount.balance"] = 0;
+  const newest = { createdAt: -1, _id: -1 } as const;
+  const format = searchParams.get("format");
+  if (format === "csv" || format === "pdf") {
+    const from = searchParams.get("from") ?? "";
+    const to = searchParams.get("to") ?? "";
+    const field = searchParams.get("dateField") ?? "";
+    const range = exportRange(field, from, to);
+    if (!range) return NextResponse.json({ error: "Choose a valid date range." }, { status: 400 });
+    if (process.env.NODE_ENV === "production" || process.env.UPSTASH_REDIS_REST_URL) {
+      const check = process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN
+        ? await reportRateLimit.limit(session.user.id).catch(() => null) : null;
+      if (!check || check.reason === "timeout")
+        return NextResponse.json({ error: "Downloads temporarily unavailable." }, { status: 503 });
+      if (!check.success)
+        return NextResponse.json({ error: "Please wait a minute before downloading again." }, { status: 429 });
+    }
+    const maxRows = maxExportRows[format];
+    const tooLarge = () => NextResponse.json({
+      error: "Report too large. Narrow the date range or filters and retry.",
+    }, { status: 413 });
+    const criteria = { $and: [filter, range] };
+    if (await Customer.countDocuments(criteria, { limit: maxRows + 1 }) > maxRows) return tooLarge();
+    const cursor = Customer.find(criteria)
+      .select("createdAt policyNumber customerName phone details.registrationNumber details.vehicleReg type companyId startDate endDate premiumAmount")
+      .populate({ path: "companyId", select: "name", match: { agentId: session.user.id } })
+      .sort(newest).lean().cursor({ batchSize: 200 });
+    let rows = 0;
+    const headers = {
+      "Cache-Control": "private, no-store",
+      "Content-Disposition": `attachment; filename="policies-${field}-${from}-${to}.${format}"`,
+    };
+    if (format === "pdf") {
+      try {
+        const first = await cursor.next();
+        if (!first) return new Response(null, { status: 204, headers });
+        const { policyPdf } = await import("@/server/policyPdf");
+        const report = policyPdf(field, from, to);
+        let item = first;
+        while (item) {
+          if (++rows > maxRows || req.signal.aborted) return tooLarge();
+          report.add(item);
+          item = await cursor.next();
+        }
+        const bytes = report.finish();
+        if (bytes.length > maxServerPdfBytes) return tooLarge();
+        return new Response(new Uint8Array(bytes), {
+          headers: { ...headers, "Content-Type": "application/pdf" },
+        });
+      } finally {
+        await cursor.close();
+      }
+    }
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) { controller.enqueue(encoder.encode(policyHeader)); },
+      async pull(controller) {
+        try {
+          const item = await cursor.next();
+          if (item && ++rows > maxRows) throw new Error("Report changed during export");
+          if (item) controller.enqueue(encoder.encode(policyRow(item)));
+          else { await cursor.close(); controller.close(); }
+        } catch {
+          controller.error(new Error("Download interrupted"));
+          await cursor.close();
+        }
+      },
+      async cancel() { await cursor.close(); },
+    });
+    return new Response(stream, { headers: {
+      ...headers, "Content-Type": "text/csv; charset=utf-8",
+    } });
+  }
   const skip = (page - 1) * limit;
 
   const CUSTOMER_LIST_FIELDS =
@@ -81,7 +156,7 @@ export async function GET(req: NextRequest) {
     Customer.countDocuments(filter),
     Customer.find(filter)
       .select(CUSTOMER_LIST_FIELDS)
-      .sort(outstanding ? { "customerAccount.due": 1, _id: 1 } : { createdAt: -1 })
+      .sort(outstanding && searchParams.get("order") === "due" ? { "customerAccount.due": 1, _id: 1 } : newest)
       .skip(skip)
       .limit(limit)
       .populate({ path: "familyGroupId", select: "familyName primaryPolicyholderName primaryPhone", match: { agentId: session.user.id } })
@@ -119,7 +194,7 @@ export async function POST(req: NextRequest) {
   }
 
   const data = parsed.data;
-  let customerAccount;
+  let customerAccount: ReturnType<typeof postPayment> | undefined;
   if (data.initialAdvance !== undefined) {
     if (!Customer.schema.path("customerAccount.balance")) {
       return NextResponse.json({ error: "Payment storage is unavailable. Restart the server and retry." }, { status: 503 });
@@ -227,55 +302,64 @@ export async function POST(req: NextRequest) {
     : [];
 
   try {
-  const customer = await Customer.create({
-    customerAccount,
-    agentId: session.user.id,
-    type,
-    customerName,
-    phone,
-    additionalPhones: cleanedAdditionalPhones,
-    email: email ?? "",
-    address: address ?? "",
-    policyNumber,
-    companyId,
-    premiumAmount,
-    premiumWithoutGst: premiumWithoutGst ?? "",
-    sumInsured: sumInsured ?? "",
-    startDate,
-    endDate,
-    familyGroupId: familyGroupId || null,
-    familyMemberName: familyMemberName ?? customerName,
-    familyRelationship: familyRelationship ?? "",
-    referredById: referredById || null,
-    referralAgentCode: referredById ? referralAgentCode ?? "" : "",
-    commissionType: referredById ? commissionType || "percentage" : "",
-    commissionValue: referredById ? commissionValue ?? "" : "",
-    commissionStatus: referredById ? commissionStatus || "Pending" : "Pending",
-    premiumPaidByAgency: referredById ? premiumPaidByAgency ?? "" : "",
-    // Deprecated: payments are now tracked in the ReferralPayment ledger
-    paymentReceivedFromReferral: "",
-    paymentSentToReferral: "",
-    details: { ...(submittedDetails ?? {}), ...rest },
-  });
+    const record = {
+      customerAccount,
+      agentId: session.user.id,
+      type,
+      customerName,
+      phone,
+      additionalPhones: cleanedAdditionalPhones,
+      email: email ?? "",
+      address: address ?? "",
+      policyNumber,
+      companyId,
+      premiumAmount,
+      premiumWithoutGst: premiumWithoutGst ?? "",
+      sumInsured: sumInsured ?? "",
+      startDate,
+      endDate,
+      familyGroupId: familyGroupId || null,
+      familyMemberName: familyMemberName ?? customerName,
+      familyRelationship: familyRelationship ?? "",
+      referredById: referredById || null,
+      referralAgentCode: referredById ? referralAgentCode ?? "" : "",
+      commissionType: referredById ? commissionType || "percentage" : "",
+      commissionValue: referredById ? commissionValue ?? "" : "",
+      commissionStatus: referredById ? commissionStatus || "Pending" : "Pending",
+      premiumPaidByAgency: referredById ? premiumPaidByAgency ?? "" : "",
+      // Deprecated: payments are now tracked in the ReferralPayment ledger
+      paymentReceivedFromReferral: "",
+      paymentSentToReferral: "",
+      details: { ...(submittedDetails ?? {}), ...rest },
+    };
+    if (referredById) {
+      return await referralTransaction(session.user.id, [referredById], async tx => {
+        const [created] = await Customer.create([record], { session: tx });
+        if (customerAccount && created.customerAccount?.balance !== customerAccount.balance)
+          return NextResponse.json({ error: "Payment not confirmed. Policy creation cancelled." }, { status: 500 });
+        return NextResponse.json(created, { status: 201 });
+      });
+    }
+    const customer = await Customer.create(record);
 
-  if (customerAccount && customer.customerAccount?.balance !== customerAccount.balance) {
-    return NextResponse.json({
-      error: "Policy created, but payment could not be confirmed. Open the policy and check payment history before recording it again.",
-    }, { status: 500 });
-  }
-  return NextResponse.json(customer, { status: 201 });
-} catch (error: any) {
-  if (
-    error?.code === 11000 &&
-    error?.keyPattern?.agentId &&
-    error?.keyPattern?.policyNumber
-  ) {
-    return NextResponse.json(
-      { error: `Policy number "${policyNumber}" already exists for your account.` },
-      { status: 409 }
-    );
-  }
+    if (customerAccount && customer.customerAccount?.balance !== customerAccount.balance) {
+      return NextResponse.json({
+        error: "Policy created, but payment could not be confirmed. Open the policy and check payment history before recording it again.",
+      }, { status: 500 });
+    }
+    return NextResponse.json(customer, { status: 201 });
+  } catch (error: any) {
+    if (
+      error?.code === 11000 &&
+      error?.keyPattern?.agentId &&
+      error?.keyPattern?.policyNumber
+    ) {
+      return NextResponse.json(
+        { error: `Policy number "${policyNumber}" already exists for your account.` },
+        { status: 409 }
+      );
+    }
 
-  return NextResponse.json({ error: "Failed to create customer" }, { status: 500 });
-}
+    return NextResponse.json({ error: "Failed to create customer" }, { status: 500 });
+  }
 }

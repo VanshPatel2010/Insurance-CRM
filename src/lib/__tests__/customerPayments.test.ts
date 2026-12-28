@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { emptyAccount, lastPayment, postPayment, todayIndia, type Account } from "../customerPayments";
+import { reconcileAccount, emptyAccount, lastPayment, postPayment, todayIndia, type Account } from "../customerPayments";
 import { familyPhone } from "../familyPhone";
 import Customer from "@/models/Customer";
 
@@ -54,9 +54,10 @@ describe("customer receivables", () => {
       startDate: date, endDate: todayIndia(),
     });
     expect(record.customerAccount).toBeUndefined();
-    record.customerAccount = post(emptyAccount);
+    record.customerAccount = postPayment(emptyAccount, { ...draft, clientRequestId: "retry-id" }, date);
     await record.validate();
     expect(record.toObject().customerAccount.balance).toBe(1250010);
+    expect(record.toObject().customerAccount.entries[0].clientRequestId).toBe("retry-id");
     expect(record.premiumPaidByAgency).toBe("250");
   });
 });
@@ -68,5 +69,25 @@ describe("family numbers", () => {
     expect(familyPhone("")).toBe("");
     expect(familyPhone("invalid")).toBeNull();
     expect(familyPhone("1".repeat(16))).toBeNull();
+  });
+});
+
+describe("account replay", () => {
+  const first = post(emptyAccount);
+  const partial = post(first, { kind: "receipt", amount: "12500.09" });
+  const moved = post(partial, { kind: "followUp" });
+  const correction = post(moved, { kind: "reverse" });
+  it("replays historical accounts and reversals in paise", () => {
+    expect(reconcileAccount(moved)).toEqual({ advanced: 1250010, received: 1250009 });
+    expect(reconcileAccount(correction)).toEqual({ advanced: 1250010, received: 0 });
+    expect(reconcileAccount(post(correction, { kind: "reverse" }))).toEqual({ advanced: 0, received: 0 });
+  });
+  it("detects a mismatched date, damaged history and repeated request IDs", () => {
+    expect(reconcileAccount({ ...first, due: date })).toBeNull();
+    expect(reconcileAccount({ ...partial, revision: 3 })).toBeNull();
+    expect(reconcileAccount({ ...partial, entries: partial.entries.map(e => ({ ...e, clientRequestId: "dup" })) })).toBeNull();
+    const invalid = structuredClone(correction);
+    invalid.entries[3].reverses = 0;
+    expect(reconcileAccount(invalid)).toBeNull();
   });
 });

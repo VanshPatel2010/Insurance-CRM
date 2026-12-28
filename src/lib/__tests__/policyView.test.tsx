@@ -1,3 +1,4 @@
+import PaymentList from "@/app/dashboard/payments/PaymentList";
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -88,4 +89,19 @@ describe("agent workspace", () => {
     expect(html).toContain("/dashboard/customers/test");
     expect(html.indexOf("Synthetic record")).toBeLessThan(html.indexOf("Premium by Company"));
   });
+});
+
+it("renders each payment queue with the correct account and action", () => {
+  const client = new QueryClient();
+  client.setQueryData(["customers", "payments", "pending", "", 1, todayIndia()], {
+    kind: "customers", customers: [{ ...row, customerAccount: { balance: 12345, due: todayIndia() } }], total: 1,
+  });
+  client.setQueryData(["referral-payments"], { kind: "referrals", referrals: [
+    { _id: "r", name: "Test referral", balanceDirection: "agency_pays", amountDue: 125 },
+  ] });
+  for (const kind of ["customers", "referrals"] as const) {
+    const html = renderToStaticMarkup(<QueryClientProvider client={client}><PaymentList kind={kind} /></QueryClientProvider>);
+    expect(html).toContain(kind === "customers" ? "/dashboard/payments/customers/test" : "/dashboard/payments/referrals/r");
+    expect(html).toContain(kind === "customers" ? "Due today" : "To pay");
+  }
 });

@@ -23,6 +23,8 @@ const request = body => new NextRequest("http://localhost/api/auth/reset-passwor
 });
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.stubEnv("NEXTAUTH_URL", "");
+  vi.stubEnv("APP_URL", "");
   vi.stubEnv("UPSTASH_REDIS_REST_URL", "");
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -123,5 +125,14 @@ it("requires an origin for cookie-bearing changes", async () => {
   const req = request({});
   req.headers.delete("origin");
   req.headers.set("cookie", "synthetic=true");
+  expect((await proxy(req)).status).toBe(403);
+});
+
+it("uses the explicit loopback origin for a local sign-in", async () => {
+  vi.stubEnv("NEXTAUTH_URL", "http://127.0.0.1:3100");
+  const req = request({});
+  req.headers.set("origin", "http://127.0.0.1:3100");
+  expect((await proxy(req)).status).toBe(200);
+  req.headers.set("origin", "http://127.0.0.1:3101");
   expect((await proxy(req)).status).toBe(403);
 });

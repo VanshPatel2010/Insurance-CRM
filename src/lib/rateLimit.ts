@@ -21,3 +21,12 @@ export const loginRateLimit = new Ratelimit({
   analytics: true,
   prefix: "@upstash/ratelimit:login",
 });
+
+export const reportRateLimit = new Ratelimit({
+  redis: process.env.UPSTASH_REDIS_REST_URL
+    ? Redis.fromEnv()
+    : new Redis({ url: "https://localhost", token: "placeholder" }),
+  limiter: Ratelimit.slidingWindow(5, "1 m"),
+  prefix: "@upstash/ratelimit:policy-report",
+  analytics: false,
+});

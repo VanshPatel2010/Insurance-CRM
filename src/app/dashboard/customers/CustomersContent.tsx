@@ -28,13 +28,14 @@ import {
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { PageHeader, Dialog, QueryError } from "@/components/Workspace";
 import { money, todayIndia } from "@/lib/customerPayments";
+import PolicyDownload from "./PolicyDownload";
 import { policyFilter } from "@/lib/policyView";
 
 type FilterType = "all" | PolicyType;
 type FilterStatus = "all" | "Active" | "Expired" | "Expiring Soon";
 type PremiumRangeMode = "current-year" | "previous-year" | "all-time" | "custom";
 
-const CURRENT_YEAR = new Date().getFullYear();
+const CURRENT_YEAR = Number(todayIndia().slice(0, 4));
 
 function yearRange(year: number) {
   return {
@@ -218,8 +219,9 @@ function PolicyResults({ type, status }: { type: FilterType; status: FilterStatu
   return (
     <div className="policy-workspace">
       <PageHeader title="Policies" busy={isFetching} updated={dataUpdatedAt}
-        subtitle={data ? `${total} ${total === 1 ? "policy" : "policies"}${groupByFamily ? " · Families grouped on this page" : ""}` : isError ? "Results unavailable" : "Loading policies…"}
+        subtitle={data ? `${total} ${total === 1 ? "policy" : "policies"}${groupByFamily ? " · Families grouped on this page" : " · Newest added first"}` : isError ? "Results unavailable" : "Loading policies…"}
         refresh={() => refetch()}>
+        <PolicyDownload filters={{ search, type: typeFilter, status: statusFilter, payments }} />
         <Link href="/dashboard/customers/new" className="btn btn-primary">
           <Plus size={16} /> Add policy
         </Link>

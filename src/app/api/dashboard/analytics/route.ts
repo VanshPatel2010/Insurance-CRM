@@ -1,3 +1,4 @@
+import { renewalWindow } from "@/lib/businessDates";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
@@ -16,11 +17,8 @@ export async function GET(req: NextRequest) {
 
   // For monthly data, we want the last 12 months.
   // We can just group by substring of startDate.
-  const today = new Date();
-  const twelveMonthsAgo = new Date(today.getFullYear() - 1, today.getMonth(), 1);
-  const twelveMonthsAgoStr = twelveMonthsAgo.toISOString().slice(0, 10);
-  const in30 = new Date(today.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  const todayStr = today.toISOString().slice(0, 10);
+  const { today: todayStr, soon: in30 } = renewalWindow();
+  const twelveMonthsAgoStr = `${Number(todayStr.slice(0, 4)) - 1}-${todayStr.slice(5, 7)}-01`;
 
   const [monthlyPolicies, monthlyPremiums, typeDistribution, allCustomers] = await Promise.all([
     Customer.aggregate([

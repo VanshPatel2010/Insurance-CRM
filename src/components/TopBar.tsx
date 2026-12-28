@@ -40,6 +40,9 @@ function getPageMeta(pathname: string): {
   subtitle: string;
   crumbs?: { label: string; href: string }[];
 } {
+  if (pathname.startsWith("/dashboard/payments")) {
+    return { title: "Payments", subtitle: pathname.includes("/referrals") ? "Referral settlements" : "Customer repayments and follow-ups" };
+  }
   if (pathname.match(/^\/dashboard\/customers\/[^/]+\/edit$/)) {
     return {
       title: "Edit Policy",
@@ -103,20 +106,10 @@ export default function TopBar() {
     || pathname === "/dashboard/customers/new";
   const { title, subtitle, crumbs } = getPageMeta(pathname);
 
-  const [dateStr,       setDateStr]       = useState<string>("");
+  const [dateStr] = useState(() => new Date().toLocaleDateString("en-IN", {
+    weekday: "short", day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Kolkata",
+  }));
   const [expiringCount, setExpiringCount] = useState<number | null>(null);
-
-  useEffect(() => {
-    const now = new Date();
-    setDateStr(
-      now.toLocaleDateString("en-IN", {
-        weekday: "short",
-        day: "numeric",
-        month: "long",
-        year: "numeric",
-      }),
-    );
-  }, []);
 
   // Fetch expiring-soon count for the notification bell (lightweight)
   useEffect(() => {

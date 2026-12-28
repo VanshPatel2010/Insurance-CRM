@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { formatDate } from "@/lib/utils";
 import {
-  type Account, type Kind, emptyAccount, lastPayment, money, paymentLabels, paymentModes, postPayment, todayIndia, toPaise,
+  type Account, type Kind, emptyAccount, lastPayment, money, paymentLabels, paymentModes, postPayment, reconcileAccount, todayIndia, toPaise,
 } from "@/lib/customerPayments";
 
 export function paymentDraft() {
@@ -80,15 +80,20 @@ export default function CustomerPayments({ id, initial, onSaved }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [request, setRequest] = useState({ clientRequestId: "", revision: 0 });
+  const totals = reconcileAccount(account);
+  if (!totals) return (
+    <section id="payments" className="card card-body" role="alert">
+      Payment history and balance disagree. Contact an administrator before recording another payment.
+    </section>
+  );
   const last = lastPayment(account.entries);
-  const advanced = account.entries.reduce((sum, entry) => {
-    const original = entry.reverses === undefined ? entry : account.entries[entry.reverses];
-    return sum + (original.kind === "advance" ? entry.paise : 0);
-  }, 0);
+  const { advanced, received } = totals;
 
   function open(action: Kind | null) {
     const next = paymentDraft();
     if (account.due > next.date) next.due = account.due;
+    if (action) setRequest({ clientRequestId: crypto.randomUUID(), revision: account.revision });
     setDraft(next);
     setKind(action);
     setError("");
@@ -101,7 +106,7 @@ export default function CustomerPayments({ id, initial, onSaved }: {
     setError("");
     setBusy(true);
     try {
-      const input = { ...draft, kind, revision: account.revision };
+      const input = { ...draft, kind, ...request };
       postPayment(account, input);
       const response = await fetch(`/api/customers/${id}/payments`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
@@ -131,7 +136,7 @@ export default function CustomerPayments({ id, initial, onSaved }: {
         <p className="form-hint">Track premiums paid by the agency for this customer. Record the same amount only once, either here or against a referral.</p>
         <div className="payment-totals">
           <span>Agency paid<strong>{money(advanced)}</strong></span>
-          <span>Received<strong>{money(advanced - account.balance)}</strong></span>
+          <span>Received<strong>{money(received)}</strong></span>
           <span>Outstanding<strong>{money(account.balance)}</strong></span>
         </div>
         <div role="status">{notice}</div>

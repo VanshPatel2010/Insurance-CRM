@@ -1,4 +1,5 @@
 "use client";
+import { maxServerPdfBytes } from "@/lib/reportLimits";
 import { PaymentFields, paymentDraft } from "@/components/CustomerPayments";
 import { postPayment, emptyAccount } from "@/lib/customerPayments";
 import { familyPhone } from "@/lib/familyPhone";
@@ -584,7 +585,7 @@ export default function NewCustomerForm() {
         setCompanies(companyData.companies);
       })
       .catch((err) => {
-        // eslint-disable-next-line no-console
+
         console.error("[Load form metadata]", err);
       });
   }, []);
@@ -775,12 +776,12 @@ export default function NewCustomerForm() {
         // the error so the user can retry or inspect. Redirecting here was
         // causing the UI to immediately jump back to the customers list.
         // Log for debugging and show a message in the form.
-        // eslint-disable-next-line no-console
+
         console.error("[Load customer]", err);
         setSubmitError("Failed to load customer for editing");
       })
       .finally(() => setMounted(true));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
   }, [editId]);
 
   if (!mounted) return null;
@@ -1045,7 +1046,7 @@ export default function NewCustomerForm() {
     if (clientResult?.text) fd.append("text", clientResult.text);
     if (clientResult?.image) fd.append("image", clientResult.image);
     if (!clientResult?.text && !clientResult?.image) {
-      fd.append("pdf", file);
+      fd.append("pdf", file, "policy.pdf");
     }
 
     return fetch("/api/extract-policy", {
@@ -1095,20 +1096,26 @@ export default function NewCustomerForm() {
           }),
         ]);
 
-        if (!clientResult) {
-          console.warn(
-            "[Extraction] Client PDF parsing timed out, falling back to server extraction",
-          );
-          setExtractionStep(34, "Uploading PDF for server-side parsing...");
-        } else {
-          setExtractionStep(40, "Sending parsed data to AI extractor...");
+      } catch {
+        clientResult = undefined;
+      }
+      if (clientResult?.image && !window.confirm(
+        "This scan cannot be automatically redacted. Share the first page with approved AI providers? Cancel to enter details manually."
+      )) {
+        setExtractionError("Scan was not shared. Use manual entry.");
+        setSelectedFileName("");
+        if (fileInputRef.current) fileInputRef.current.value = "";
+        return;
+      }
+      if (!clientResult?.text && !clientResult?.image) {
+        if (file.size > maxServerPdfBytes || !window.confirm(
+          "Local reading failed. Upload the full PDF to the CRM server? Text or an unredacted scan may be sent to approved AI providers. Cancel to enter details manually."
+        )) {
+          setExtractionError("The PDF was not uploaded. Use manual entry or retry with a smaller PDF.");
+          setSelectedFileName("");
+          if (fileInputRef.current) fileInputRef.current.value = "";
+          return;
         }
-      } catch (clientErr) {
-        console.warn(
-          "[Extraction] Client PDF parsing failed, falling back to server extraction",
-          clientErr,
-        );
-        setExtractionStep(34, "Uploading PDF for server-side parsing...");
       }
 
       setExtractionStep(52, "AI extracting policy details...");
@@ -1134,9 +1141,8 @@ export default function NewCustomerForm() {
       autoFillForm(body.data as Record<string, unknown>);
       setExtractionStep(100, "Extraction complete");
       await new Promise((resolve) => window.setTimeout(resolve, 180));
-    } catch (err: any) {
-      console.error("[Extraction Error]", err);
-      setExtractionError(err?.message || "Extraction failed — check your connection or file and try again");
+    } catch {
+      setExtractionError( "Extraction failed — check your connection or file and try again");
       setSelectedFileName("");
       if (fileInputRef.current) fileInputRef.current.value = "";
     } finally {
@@ -1770,6 +1776,7 @@ export default function NewCustomerForm() {
           {/* ── Single-file PDF upload zone ──────────────────────── */}
           {entryMode === "pdf" && (
             <div style={{ marginBottom: 20 }}>
+              <p className="form-hint">AI extraction sends policy text or the first scanned page to Gemini and may retry with Groq. Choose manual entry to skip sharing. Review all fields before saving.</p>
               {/* Drop zone — hidden once extraction is in progress */}
               {!isExtracting && !wasExtracted && (
                 <>
@@ -1830,7 +1837,7 @@ export default function NewCustomerForm() {
                       Drop a PDF here or click to browse
                     </div>
                     <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                      One file at a time &nbsp;•&nbsp; Max 10 MB
+                      PDF up to 10 MB · Server fallback up to 4 MB
                     </div>
                   </div>
                   <input

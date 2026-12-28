@@ -1,3 +1,5 @@
+import { todayIndia, validDate } from "./businessDates";
+export { todayIndia, validDate };
 export const paymentModes = ["UPI", "Cash", "Bank transfer", "Cheque", "Card", "Other"];
 export type Kind = "advance" | "receipt" | "followUp" | "reverse";
 export type PaymentEntry = {
@@ -10,6 +12,7 @@ export type PaymentEntry = {
   mode?: string;
   reference?: string;
   reverses?: number;
+  clientRequestId?: string;
 };
 export type Account = {
   revision: number;
@@ -24,17 +27,10 @@ export const paymentLabels = {
   followUp: "Follow-up updated",
   reverse: "Correction",
 };
-export function todayIndia() {
-  return new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
-}
 export function money(paise: number) {
   return (paise / 100).toLocaleString("en-IN", {
     style: "currency", currency: "INR", minimumFractionDigits: paise % 100 ? 2 : 0,
   });
-}
-export function validDate(value: unknown): value is string {
-  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
-    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
 }
 export function toPaise(value: unknown) {
   if (typeof value !== "string" || !/^\d{1,10}(\.\d{1,2})?$/.test(value)) return 0;
@@ -49,9 +45,49 @@ export function lastPayment(entries: PaymentEntry[]) {
   return -1;
 }
 
+export function validRequestId(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 100 && !!value && value.trim() === value;
+}
+
+// Replay in recording order, including backdated payments and corrections.
+export function reconcileAccount(account: Account) {
+  if (!Array.isArray(account.entries) || account.revision !== account.entries.length) return null;
+  const ids = new Set<string>();
+  const active: number[] = [];
+  let advanced = 0, received = 0, due = "";
+  for (const [index, entry] of account.entries.entries()) {
+    if (!entry || !validDate(entry.date) || !Number.isSafeInteger(entry.paise)) return null;
+    const { kind, paise, reverses, clientRequestId } = entry;
+    if (clientRequestId !== undefined) {
+      if (!validRequestId(clientRequestId) || ids.has(clientRequestId)) return null;
+      ids.add(clientRequestId);
+    }
+    if (kind === "reverse") {
+      if (reverses === undefined || active.pop() !== reverses ||
+          paise !== -account.entries[reverses].paise || typeof entry.note !== "string" || !entry.note.trim()) return null;
+      if (account.entries[reverses].kind === "advance") advanced += paise;
+      else received -= paise;
+    } else {
+      if (reverses !== undefined) return null;
+      if (kind === "advance" && paise > 0) advanced += paise;
+      else if (kind === "receipt" && paise < 0) received -= paise;
+      else if (kind !== "followUp" || paise !== 0 || advanced === received) return null;
+      if (kind !== "followUp") active.push(index);
+    }
+    if (!Number.isSafeInteger(advanced) || !Number.isSafeInteger(received) || received > advanced) return null;
+    due = entry.due;
+    if (advanced === received ? due !== "" : !validDate(due) || due < entry.date) return null;
+  }
+  if (account.balance !== advanced - received || account.due !== due) return null;
+  return { advanced, received };
+}
+
 // Applied to an agent-scoped account. The server checks revision again on write.
 export function postPayment(account: Account, input: unknown, today = todayIndia()): Account {
-  const { kind, amount, date, due, note, mode = "", reference = "" } = (input ?? {}) as Record<string, unknown>;
+  const { clientRequestId, kind, amount, date, due, note, mode = "", reference = "" } = (input ?? {}) as Record<string, unknown>;
+  if (clientRequestId !== undefined && (!validRequestId(clientRequestId) ||
+      account.entries.some(entry => entry.clientRequestId === clientRequestId)))
+    throw new Error("Invalid or previously used payment request ID.");
   if (kind !== "advance" && kind !== "receipt" && kind !== "followUp" && kind !== "reverse")
     throw new Error("Choose a payment action.");
   if (!validDate(date) || date > today) throw new Error("Enter a valid payment date up to today.");
@@ -76,6 +112,7 @@ export function postPayment(account: Account, input: unknown, today = todayIndia
   if (balance && (!validDate(due) || due < date)) throw new Error("Choose a follow-up date on or after the entry date.");
   const nextDue = balance ? String(due) : "";
   const entry: PaymentEntry = {
+    ...(clientRequestId ? { clientRequestId } : {}),
     kind, date, paise: change, due: nextDue, note: note.trim(), recordedAt: new Date().toISOString(),
     ...(kind === "receipt" || kind === "advance" ? { mode, reference: reference.trim() } : {}),
     ...(reverses === undefined ? {} : { reverses }),

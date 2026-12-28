@@ -1,3 +1,4 @@
+import { paymentDate } from "@/lib/businessDates";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import mongoose from "mongoose";
@@ -48,9 +49,9 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
   // Only allow editing: date, mode, reference, note
   if (body.date !== undefined) {
-    const parsedDate = new Date(body.date);
-    if (isNaN(parsedDate.getTime())) {
-      return NextResponse.json({ error: "date must be a valid date" }, { status: 400 });
+    const parsedDate = paymentDate(body.date);
+    if (!parsedDate) {
+      return NextResponse.json({ error: "Enter a valid date up to tomorrow." }, { status: 400 });
     }
     payment.date = parsedDate;
   }
@@ -82,7 +83,13 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   }
 
   payment.updatedAt = new Date();
-  await payment.save();
+  const saved = await ReferralPayment.findOneAndUpdate(
+    { _id: paymentId, referralId: id, agentId, voidedAt: null },
+    { $set: { date: payment.date, mode: payment.mode, note: payment.note,
+      reference: payment.reference, updatedAt: payment.updatedAt } },
+    { returnDocument: "after", runValidators: true },
+  );
+  if (!saved) return NextResponse.json({ error: "Payment changed. Refresh history." }, { status: 409 });
 
-  return NextResponse.json({ payment: payment.toObject() });
+  return NextResponse.json({ payment: saved.toObject() });
 }

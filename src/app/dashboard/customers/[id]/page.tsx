@@ -63,10 +63,13 @@ function normalizeMotorPolicyType(value: unknown) {
 }
 
 export default function CustomerDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  return <CustomerDetail key={id} id={id} />;
+}
+
+function CustomerDetail({ id }: { id: string }) {
   const router = useRouter();
-  const params = useParams();
-  const id = params.id as string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
   const [policy, setPolicy] = useState<Record<string, any> | null>(null);
   const [mounted, setMounted] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
@@ -77,9 +80,6 @@ export default function CustomerDetailPage() {
 
   useEffect(() => {
     let current = true;
-    setMounted(false);
-    setPolicy(null);
-    setLoadError("");
     getCustomer(id)
       .then(doc => { if (current) setPolicy(flattenCustomer(doc)); })
       .catch(() => { if (current) setLoadError("Could not load this policy."); })
@@ -103,7 +103,7 @@ export default function CustomerDetailPage() {
         style={{ padding: 40, textAlign: "center", color: "var(--text-muted)" }}
       >
         {loadError ? (
-          <QueryError busy={false} retry={() => setAttempt(n => n + 1)}>{loadError}</QueryError>
+          <QueryError busy={false} retry={() => { setMounted(false); setLoadError(""); setAttempt(n => n + 1); }}>{loadError}</QueryError>
         ) : (
           <div>Loading…</div>
         )}

@@ -1,3 +1,4 @@
+import { renewalWindow } from "@/lib/businessDates";
 import { familyPhone } from "@/lib/familyPhone";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -29,11 +30,7 @@ export async function GET() {
     .select("familyGroupId premiumAmount endDate")
     .lean();
 
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  const in30 = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
-  const today = now.toISOString().split("T")[0];
-  const soon = in30.toISOString().split("T")[0];
+  const { today, soon } = renewalWindow();
 
   const summaries = new Map<string, { policyCount: number; totalPremium: number; renewalAlerts: number }>();
   for (const policy of policies) {

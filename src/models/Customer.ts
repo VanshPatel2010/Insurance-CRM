@@ -6,7 +6,7 @@ const AccountSchema = new mongoose.Schema({
   due: String,
   entries: [new mongoose.Schema({
     kind: { type: String, enum: ['advance', 'receipt', 'followUp', 'reverse'], required: true },
-    mode: String, reference: String,
+    mode: String, reference: String, clientRequestId: String,
     paise: Number, date: String, due: String, note: String, recordedAt: String, reverses: Number,
   }, { _id: false })],
 }, { _id: false });
@@ -127,7 +127,7 @@ CustomerSchema.index({ agentId: 1, referredById: 1, startDate: -1 });
 // Next.js can reload this file while Mongoose still holds a pre-ledger model.
 // A stale strict schema silently discards customerAccount during inserts and updates.
 const cached = mongoose.models.Customer;
-if (cached && !cached.schema.path('customerAccount.entries.reference')) {
+if (cached && !cached.schema.path('customerAccount.entries.clientRequestId')) {
   mongoose.deleteModel('Customer');
 }
 

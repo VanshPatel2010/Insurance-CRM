@@ -6,6 +6,7 @@
 // ── Types ──────────────────────────────────────────────────────────────────────
 
 export interface CustomerFilters {
+  order?: "due";
   payments?: string;
   search?: string;
   type?: string;
@@ -156,6 +157,7 @@ export async function getAllCustomers(
   filters: CustomerFilters = {}
 ): Promise<CustomerListResponse> {
   const params = new URLSearchParams();
+  if (filters.order) params.set('order', filters.order);
   if (filters.payments) params.set('payments', filters.payments);
   if (filters.search) params.set('search', filters.search);
   if (filters.type)   params.set('type',   filters.type);
@@ -327,7 +329,7 @@ export async function createReferral(
 }
 
 export async function getReferralDetail(
-  id: string
+  id: string, paymentsOnly = false
 ): Promise<{
   referral: ReferralMemberDoc;
   policies: Array<CustomerDoc & { commissionAmount: number; commissionBase: number }>;
@@ -349,7 +351,7 @@ export async function getReferralDetail(
     cumulativeNet: number;
   }>;
 }> {
-  const res = await fetch(`/api/referrals/${id}`);
+  const res = await fetch(`/api/referrals/${id}${paymentsOnly ? "?view=payments" : ""}`);
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error ?? 'Failed to fetch referral detail');

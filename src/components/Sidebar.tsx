@@ -16,33 +16,23 @@ import {
 
 export default function Sidebar() {
   const pathname   = usePathname();
-  const [isOpen,     setIsOpen]     = useState(false);
-  const [collapsed,  setCollapsed]  = useState(false);
-  const [isDark,     setIsDark]     = useState(false);
-  const [mounted,    setMounted]    = useState(false);
+  const [openPath, setOpenPath] = useState<string | null>(null);
+  const isOpen = openPath === pathname;
+  const [collapsed, setCollapsed] = useState(() =>
+    typeof window !== "undefined" && localStorage.getItem("sidebar-collapsed") === "true");
+  const [isDark, setIsDark] = useState(() =>
+    typeof document !== "undefined" && document.documentElement.dataset.theme === "dark");
 
-  // ── Boot: read persisted prefs ────────────────────────────────────────────────
   useEffect(() => {
-    setMounted(true);
-
-    // collapsed state
-    const saved = localStorage.getItem('sidebar-collapsed');
-    if (saved === 'true') setCollapsed(true);
-
-    // dark mode (already set by layout.tsx inline script, just sync state)
-    const theme = document.documentElement.getAttribute('data-theme');
-    setIsDark(theme === 'dark');
-
-    // mobile sidebar toggle
-    const handleToggle = () => setIsOpen(prev => !prev);
-    window.addEventListener('toggle-sidebar', handleToggle);
-    return () => window.removeEventListener('toggle-sidebar', handleToggle);
-  }, []);
+    const handleToggle = () => setOpenPath(previous => previous === pathname ? null : pathname);
+    window.addEventListener("toggle-sidebar", handleToggle);
+    return () => window.removeEventListener("toggle-sidebar", handleToggle);
+  }, [pathname]);
 
   useEffect(() => {
     if (!isOpen) return;
     const desktop = window.matchMedia('(min-width: 768px)');
-    const close = () => setIsOpen(false);
+    const close = () => setOpenPath(null);
     const trigger = document.querySelector<HTMLButtonElement>('.mobile-menu-btn');
     const background = document.querySelectorAll<HTMLElement>('.main-wrapper, .mobile-tab-bar');
     document.querySelector<HTMLButtonElement>('.drawer-close')?.focus();
@@ -55,16 +45,14 @@ export default function Sidebar() {
     };
   }, [isOpen]);
 
-  // Close mobile drawer on route change
-  useEffect(() => { setIsOpen(false); }, [pathname]);
+
 
   // Sync collapsed class onto .main-wrapper so it shifts with the sidebar
   useEffect(() => {
-    if (!mounted) return;
     const wrapper = document.querySelector('.main-wrapper') as HTMLElement | null;
     if (wrapper) wrapper.classList.toggle('sidebar-collapsed', collapsed);
     localStorage.setItem('sidebar-collapsed', String(collapsed));
-  }, [collapsed, mounted]);
+  }, [collapsed]);
 
   function toggleCollapse() { setCollapsed(prev => !prev); }
 
@@ -75,16 +63,16 @@ export default function Sidebar() {
     localStorage.setItem('theme', next ? 'dark' : 'light');
   }
 
-  const isCollapsed = collapsed && mounted && !isOpen;
+  const isCollapsed = collapsed && !isOpen;
 
   return (
     <>
       <div
         className={`sidebar-overlay${isOpen ? ' active' : ''}`.trim()}
-        onClick={() => setIsOpen(false)}
+        onClick={() => setOpenPath(null)}
       />
       <aside id="agent-navigation" aria-label="Agent navigation"
-        onKeyDown={event => { if (event.key === 'Escape') setIsOpen(false); }}
+        onKeyDown={event => { if (event.key === 'Escape') setOpenPath(null); }}
         className={[
         'sidebar',
         isOpen ? 'mobile-open' : '',
@@ -105,7 +93,7 @@ export default function Sidebar() {
         </div>
 
         {isOpen && (
-          <button type="button" className="drawer-close" aria-label="Close navigation" onClick={() => setIsOpen(false)}>
+          <button type="button" className="drawer-close" aria-label="Close navigation" onClick={() => setOpenPath(null)}>
             <X size={18} />
           </button>
         )}
@@ -121,7 +109,7 @@ export default function Sidebar() {
                 aria-current={isActive ? "page" : undefined}
                 href={href}
                 title={label}
-                onClick={() => setIsOpen(false)}
+                onClick={() => setOpenPath(null)}
                 className={`nav-link${isActive ? ' active' : ''}`.trim()}
               >
                 <Icon size={16} className="nav-icon" />
@@ -135,7 +123,7 @@ export default function Sidebar() {
             href="/dashboard/settings"
             aria-current={pathname === '/dashboard/settings' ? 'page' : undefined}
             title="Settings"
-            onClick={() => setIsOpen(false)}
+            onClick={() => setOpenPath(null)}
             className={`nav-link${pathname.startsWith('/dashboard/settings') ? ' active' : ''}`.trim()}
           >
             <Settings size={16} className="nav-icon" />

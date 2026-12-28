@@ -1,6 +1,9 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  outputFileTracingIncludes: {
+    "/api/customers": ["./node_modules/pdfjs-dist/standard_fonts/LiberationSans-{Regular,Bold}.ttf"],
+  },
 
   // ── Native binary / ESM packages that must stay outside the webpack bundle ──
   serverExternalPackages: ['@napi-rs/canvas', 'pdfjs-dist'],

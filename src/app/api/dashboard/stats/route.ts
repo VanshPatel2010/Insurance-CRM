@@ -1,3 +1,4 @@
+import { renewalWindow } from "@/lib/businessDates";
 import { NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/authOptions';
@@ -24,11 +25,7 @@ export async function GET(request: Request) {
   if (from) startDate.$gte = from;
   if (to) startDate.$lte = to;
   if (Object.keys(startDate).length) premiumMatch.startDate = startDate;
-  const today   = new Date();
-  today.setHours(0, 0, 0, 0);
-  const todayStr = today.toISOString().split('T')[0];
-  const in30     = new Date(today.getTime() + 30 * 24 * 60 * 60 * 1000);
-  const in30Str  = in30.toISOString().split('T')[0];
+  const { today: todayStr, soon: in30Str } = renewalWindow();
 
   // Run all aggregations in parallel
   const [

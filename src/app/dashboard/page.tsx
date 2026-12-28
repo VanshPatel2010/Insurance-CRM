@@ -1,3 +1,4 @@
+import { renewalWindow } from "@/lib/businessDates";
 /**
  * Dashboard page — Server Component passing hydration to Client
  */
@@ -18,10 +19,8 @@ async function getDashboardData(agentIdStr: string) {
   await connectDB();
   const agentId = new mongoose.Types.ObjectId(agentIdStr);
 
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const in30 = new Date(today.getTime() + 30 * 24 * 60 * 60 * 1000);
-  const currentYear = today.getFullYear();
+  const { today, soon: in30 } = renewalWindow();
+  const currentYear = today.slice(0, 4);
   const premiumStart = `${currentYear}-01-01`;
   const premiumEnd = `${currentYear}-12-31`;
 
@@ -34,8 +33,8 @@ async function getDashboardData(agentIdStr: string) {
     Customer.find({
       agentId,
       endDate: {
-        $gte: today.toISOString().slice(0, 10),
-        $lte: in30.toISOString().slice(0, 10),
+        $gte: today,
+        $lte: in30,
       },
     })
       .select("customerName phone policyNumber type endDate")
