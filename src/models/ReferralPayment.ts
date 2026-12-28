@@ -53,7 +53,7 @@ ReferralPaymentSchema.index(
   {
     unique: true,
     partialFilterExpression: {
-      clientRequestId: { $exists: true, $ne: '' },
+      clientRequestId: { $gt: '' },
     },
   },
 );

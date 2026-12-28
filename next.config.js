@@ -1,6 +1,9 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  outputFileTracingIncludes: {
+    "/api/customers": ["./node_modules/pdfjs-dist/standard_fonts/LiberationSans-{Regular,Bold}.ttf"],
+  },
 
   // ── Native binary / ESM packages that must stay outside the webpack bundle ──
   serverExternalPackages: ['@napi-rs/canvas', 'pdfjs-dist'],
@@ -56,15 +59,8 @@ const nextConfig = {
       },
 
       {
-        // Cache API routes for a short window — prevents redundant DB calls
-        // on rapid re-renders. Override per-route if stricter freshness required.
-        source: '/api/dashboard/(.*)',
-        headers: [
-          {
-            key: 'Cache-Control',
-            value: 'private, max-age=30, stale-while-revalidate=60',
-          },
-        ],
+        source: '/:section(api|dashboard|admin)/:path*',
+        headers: [{ key: 'Cache-Control', value: 'private, no-store' }],
       },
     ];
   },

@@ -1,3 +1,5 @@
+import { agentFields, agentView } from "@/server/agentView";
+import { z } from "zod";
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/authOptions';
 import { connectDB } from '@/lib/mongodb';
@@ -25,13 +27,13 @@ export async function GET(req: NextRequest) {
 
     // Fetch all agents
     const agents = await Agent.find({})
-      .select('-password') // Exclude password field
+      .select(agentFields.join(" "))
       .sort({ createdAt: -1 })
       .lean();
 
-    return NextResponse.json({ agents }, { status: 200 });
+    return NextResponse.json({ agents: agents.map(agentView) }, { status: 200 });
   } catch (error) {
-    console.error('Error fetching agents:', error);
+    console.error('Error fetching agents:');
     return NextResponse.json(
       { error: 'Failed to fetch agents' },
       { status: 500 }
@@ -55,7 +57,15 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    const body = await req.json();
+    const parsed = z.object({
+      agentId: z.string().regex(/^[a-f0-9]{24}$/i),
+      subscriptionStatus: z.enum(["active", "inactive", "trial", "suspended"]).optional(),
+      subscriptionTier: z.enum(["free", "basic", "premium", "enterprise"]).optional(),
+      subscriptionEndDate: z.string().refine(v => Number.isFinite(Date.parse(v))).nullable().optional(),
+      isAdmin: z.boolean().optional(),
+    }).strict().safeParse(await req.json().catch(() => null));
+    if (!parsed.success) return NextResponse.json({ error: "Invalid agent update" }, { status: 400 });
+    const body = parsed.data;
     const { agentId, subscriptionStatus, subscriptionTier, subscriptionEndDate, isAdmin } = body;
 
     // Validate required fields
@@ -96,14 +106,17 @@ export async function PUT(req: NextRequest) {
       agent.subscriptionStartDate = new Date();
     }
 
+    if (agent.isModified("isAdmin") || agent.isModified("subscriptionStatus")) {
+      agent.$inc("sessionVersion", 1);
+    }
     await agent.save();
 
     return NextResponse.json(
-      { message: 'Agent updated successfully', agent },
+      { message: 'Agent updated successfully', agent: agentView(agent) },
       { status: 200 }
     );
   } catch (error) {
-    console.error('Error updating agent:', error);
+    console.error('Error updating agent:');
     return NextResponse.json(
       { error: 'Failed to update agent' },
       { status: 500 }

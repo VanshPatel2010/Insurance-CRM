@@ -12,6 +12,7 @@ const ReferralMemberSchema = new mongoose.Schema({
   email: { type: String, trim: true, default: '' },
   address: { type: String, trim: true, default: '' },
   notes: { type: String, trim: true, default: '' },
+  ledgerRevision: { type: Number, default: 0 },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now },
 });

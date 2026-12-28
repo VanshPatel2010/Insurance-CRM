@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, FormEvent } from "react";
+import { useCallback, useEffect, useState, FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Search, Plus, FileText, ChevronLeft, ChevronRight } from "lucide-react";
@@ -30,26 +30,26 @@ export default function ClaimsClient() {
   const [page,       setPage]       = useState(1);
   const [totalPages, setTotalPages] = useState(1);
 
-  async function loadClaims(p = 1) {
+  const fetchClaims = useCallback((p: number, search: string, status: string) => {
+    return fetch(`/api/claims?page=${p}&limit=20&search=${encodeURIComponent(search)}&status=${status}`)
+      .then(async res => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Failed to load claims");
+        setClaims(data.claims);
+        setPage(data.page);
+        setTotalPages(data.totalPages);
+      })
+      .catch(err => { setError(err instanceof Error ? err.message : "Error"); })
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => { void fetchClaims(1, "", "all"); }, [fetchClaims]);
+
+  function loadClaims(p: number, filter = status) {
     setLoading(true);
     setError("");
-    try {
-      const res = await fetch(`/api/claims?page=${p}&limit=20&search=${encodeURIComponent(search)}&status=${status}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to load claims");
-      setClaims(data.claims);
-      setPage(data.page);
-      setTotalPages(data.totalPages);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Error");
-    } finally {
-      setLoading(false);
-    }
+    void fetchClaims(p, search, filter);
   }
-
-  useEffect(() => {
-    loadClaims(1);
-  }, [status]); // Reload when status changes
 
   function handleSearch(e: FormEvent) {
     e.preventDefault();
@@ -96,7 +96,7 @@ export default function ClaimsClient() {
               className="form-control"
               style={{ width: '200px' }}
               value={status}
-              onChange={e => setStatus(e.target.value)}
+              onChange={e => { setStatus(e.target.value); loadClaims(1, e.target.value); }}
             >
               <option value="all">All Statuses</option>
               <option value="Filed">Filed</option>

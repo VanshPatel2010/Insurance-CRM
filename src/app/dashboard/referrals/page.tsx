@@ -1,5 +1,5 @@
 "use client";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Plus, RefreshCw } from "lucide-react";
@@ -14,22 +14,21 @@ export default function ReferralsPage() {
   const [error,     setError]     = useState("");
   const [form, setForm] = useState({ name: "", phone: "", email: "" });
 
-  async function load() {
+  const fetchLedger = useCallback(() => {
+    return getReferrals().then(data => {
+      setReferrals(data.referrals);
+    })
+      .catch(err => { setError(err instanceof Error ? err.message : "Failed to load referrals"); })
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => { void fetchLedger(); }, [fetchLedger]);
+
+  function load() {
     setLoading(true);
     setError("");
-    try {
-      const data = await getReferrals();
-      setReferrals(data.referrals);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load referrals");
-    } finally {
-      setLoading(false);
-    }
+    return fetchLedger();
   }
-
-  useEffect(() => {
-    load();
-  }, []);
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();

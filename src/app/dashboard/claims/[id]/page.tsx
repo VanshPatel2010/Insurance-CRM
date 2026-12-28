@@ -1,11 +1,12 @@
 "use client";
 import { useState, useEffect, FormEvent } from "react";
-import { useRouter } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { ChevronLeft, Save, Trash2, Clock, FileText, User } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/utils";
 
-export default function ClaimDetailPage({ params }: { params: { id: string } }) {
+export default function ClaimDetailPage() {
+  const params = useParams<{ id: string }>();
   const router = useRouter();
   const [claim, setClaim] = useState<any>(null);
   const [loading, setLoading] = useState(true);

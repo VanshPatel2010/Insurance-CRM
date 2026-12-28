@@ -1,4 +1,5 @@
-import { differenceInDays, parseISO, isValid } from 'date-fns';
+import { todayIndia } from "./businessDates";
+import { differenceInCalendarDays, parseISO, isValid } from 'date-fns';
 import { Policy, PolicyStatus } from './types';
 
 export function getStatus(endDate: string): PolicyStatus {
@@ -6,9 +7,8 @@ export function getStatus(endDate: string): PolicyStatus {
   try {
     const end = parseISO(endDate);
     if (!isValid(end)) return 'Active';
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const diff = differenceInDays(end, today);
+    const today = parseISO(todayIndia());
+    const diff = differenceInCalendarDays(end, today);
     if (diff < 0) return 'Expired';
     if (diff <= 30) return 'Expiring Soon';
     return 'Active';
@@ -84,9 +84,8 @@ export function daysUntilExpiry(endDate: string): number {
   try {
     const end = parseISO(endDate);
     if (!isValid(end)) return Infinity;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return differenceInDays(end, today);
+    const today = parseISO(todayIndia());
+    return differenceInCalendarDays(end, today);
   } catch {
     return Infinity;
   }

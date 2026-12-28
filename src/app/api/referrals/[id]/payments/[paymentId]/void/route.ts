@@ -3,9 +3,8 @@ import { getServerSession } from "next-auth";
 import mongoose from "mongoose";
 import { authOptions } from "@/lib/authOptions";
 import { connectDB } from "@/lib/mongodb";
-import Customer from "@/models/Customer";
+import { referralTransaction, referralBalance } from "@/server/referralTransaction";
 import ReferralPayment from "@/models/ReferralPayment";
-import { summarizeReferralLedger } from "@/lib/referralMath";
 
 type Params = { params: Promise<{ id: string; paymentId: string }> };
 
@@ -32,37 +31,29 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   await connectDB();
 
-  const payment = await ReferralPayment.findOne({
-    _id: paymentId,
-    referralId: id,
-    agentId,
-  });
-  if (!payment) {
-    return NextResponse.json({ error: "Payment not found" }, { status: 404 });
-  }
+  return referralTransaction(agentId, [id], async tx => {
+    const payment = await ReferralPayment.findOne({
+      _id: paymentId,
+      referralId: id,
+      agentId,
+    }).session(tx);
+    if (!payment) {
+      return NextResponse.json({ error: "Payment not found" }, { status: 404 });
+    }
 
-  if (payment.voidedAt) {
-    return NextResponse.json(
-      { error: "Payment is already voided" },
-      { status: 409 },
-    );
-  }
+    if (payment.voidedAt) {
+      return NextResponse.json(
+        { error: "Payment is already voided" },
+        { status: 409 },
+      );
+    }
 
-  payment.voidedAt = new Date();
-  payment.voidReason = reason.trim().slice(0, 500);
-  payment.updatedAt = new Date();
-  await payment.save();
+    payment.voidedAt = new Date();
+    payment.voidReason = reason.trim().slice(0, 500);
+    payment.updatedAt = new Date();
+    await payment.save({ session: tx });
 
-  // Compute current balance after voiding
-  const [policies, payments] = await Promise.all([
-    Customer.find({ agentId, referredById: id }).lean(),
-    ReferralPayment.find({ agentId, referralId: id, voidedAt: null }).lean(),
-  ]);
-
-  const summary = summarizeReferralLedger(policies, payments);
-
-  return NextResponse.json({
-    payment: payment.toObject(),
-    currentBalance: summary.balance,
+    const currentBalance = await referralBalance(agentId, id, tx);
+    return NextResponse.json({ payment: payment.toObject(), currentBalance });
   });
 }

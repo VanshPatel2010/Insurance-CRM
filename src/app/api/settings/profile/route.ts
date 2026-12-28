@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
@@ -34,13 +35,20 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { name, phone, agencyName, licenseNumber } = await req.json();
+  const parsed = z.object({
+    name: z.string().trim().min(1).max(200).optional(),
+    phone: z.string().trim().min(1).max(25).optional(),
+    agencyName: z.string().trim().min(1).max(200).optional(),
+    licenseNumber: z.string().trim().max(100).nullable().optional(),
+  }).safeParse(await req.json().catch(() => null));
+  if (!parsed.success || !Object.keys(parsed.data).length)
+    return NextResponse.json({ error: "Invalid profile" }, { status: 400 });
 
   await connectDB();
   const agent = await Agent.findByIdAndUpdate(
     session.user.id,
-    { name, phone, agencyName, licenseNumber },
-    { new: true }
+    { $set: parsed.data },
+    { returnDocument: "after", runValidators: true }
   );
 
   if (!agent) {

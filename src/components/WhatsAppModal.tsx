@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Dialog } from "./Workspace";
+import { useState } from "react";
 import {
   COUNTRY_CALLING_CODES,
   DEFAULT_COUNTRY_ISO2,
@@ -44,43 +45,35 @@ export default function WhatsAppModal({
   onClose: () => void;
   policy: WhatsAppModalProps | null;
 }) {
-  const [message,             setMessage]             = useState("");
-  const [phoneNumber,         setPhoneNumber]         = useState("");
-  const [selectedCountryIso2, setSelectedCountryIso2] = useState(DEFAULT_COUNTRY_ISO2);
-  const [isSending,           setIsSending]           = useState(false);
+  if (!isOpen || !policy) return null;
+  return <Reminder key={policy.policyNumber} policy={policy} onClose={onClose} />;
+}
 
-  const sortedCountryCodes = useMemo(
-    () => [...COUNTRY_CALLING_CODES].sort((a, b) => b.dialCode.length - a.dialCode.length),
-    []
-  );
+const sortedCountryCodes = [...COUNTRY_CALLING_CODES].sort((a, b) => b.dialCode.length - a.dialCode.length);
 
-  const selectedCountry =
-    COUNTRY_CALLING_CODES.find(c => c.iso2 === selectedCountryIso2) ?? COUNTRY_CALLING_CODES[0];
+function Reminder({ policy, onClose }: { policy: WhatsAppModalProps; onClose: () => void }) {
+  const defaultMessage =
+    `Hello ${policy.customerName},\n\nYour *${policy.policyType}* insurance policy (${policy.policyNumber}) is expiring on *${policy.endDate}*.\n\nPlease contact us to renew your policy and ensure continued coverage.\n\nThank you! 🙏`;
 
-  useEffect(() => {
-    if (!isOpen || !policy) return;
+  const cleanedPhone = policy.phone.replace(/\D/g, "");
+  let nextCountryIso2 = DEFAULT_COUNTRY_ISO2;
+  let nextPhoneNumber = cleanedPhone;
 
-    const defaultMessage =
-      `Hello ${policy.customerName},\n\nYour *${policy.policyType}* insurance policy (${policy.policyNumber}) is expiring on *${policy.endDate}*.\n\nPlease contact us to renew your policy and ensure continued coverage.\n\nThank you! 🙏`;
-
-    const cleanedPhone = policy.phone.replace(/\D/g, "");
-    let nextCountryIso2 = DEFAULT_COUNTRY_ISO2;
-    let nextPhoneNumber = cleanedPhone;
-
-    if (cleanedPhone.length > 10) {
-      const matchedCountry = sortedCountryCodes.find(
-        c => cleanedPhone.startsWith(c.dialCode) && cleanedPhone.length > c.dialCode.length
-      );
-      if (matchedCountry) {
-        nextCountryIso2 = matchedCountry.iso2;
-        nextPhoneNumber = cleanedPhone.slice(matchedCountry.dialCode.length);
-      }
+  if (cleanedPhone.length > 10) {
+    const matchedCountry = sortedCountryCodes.find(
+      c => cleanedPhone.startsWith(c.dialCode) && cleanedPhone.length > c.dialCode.length
+    );
+    if (matchedCountry) {
+      nextCountryIso2 = matchedCountry.iso2;
+      nextPhoneNumber = cleanedPhone.slice(matchedCountry.dialCode.length);
     }
+  }
 
-    setMessage(defaultMessage);
-    setSelectedCountryIso2(nextCountryIso2);
-    setPhoneNumber(nextPhoneNumber);
-  }, [isOpen, policy, sortedCountryCodes]);
+  const [message, setMessage] = useState(defaultMessage);
+  const [phoneNumber, setPhoneNumber] = useState(nextPhoneNumber);
+  const [selectedCountryIso2, setSelectedCountryIso2] = useState(nextCountryIso2);
+  const [isSending, setIsSending] = useState(false);
+  const selectedCountry = COUNTRY_CALLING_CODES.find(c => c.iso2 === selectedCountryIso2) ?? COUNTRY_CALLING_CODES[0];
 
   const handleClose = () => {
     setMessage(""); setPhoneNumber(""); setSelectedCountryIso2(DEFAULT_COUNTRY_ISO2); setIsSending(false);
@@ -101,7 +94,7 @@ export default function WhatsAppModal({
     }
   };
 
-  if (!isOpen || !policy) return null;
+
 
   /** Render *bold* and line-breaks in the preview */
   function renderPreview(text: string) {
@@ -121,7 +114,7 @@ export default function WhatsAppModal({
   }
 
   return (
-    <div className="confirm-overlay" onClick={handleClose}>
+    <Dialog label="WhatsApp reminder" busy={isSending} close={handleClose}>
       <div
         className="whatsapp-modal"
         onClick={e => e.stopPropagation()}
@@ -144,7 +137,7 @@ export default function WhatsAppModal({
           display: "flex",
           alignItems: "center",
           gap: 10,
-          background: "#25D366",
+          background: "#116B48",
           borderRadius: "var(--radius-xl) var(--radius-xl) 0 0",
         }}>
           <WaIcon size={22} />
@@ -192,9 +185,9 @@ export default function WhatsAppModal({
 
             {/* Phone */}
             <div className="form-group">
-              <label className="form-label">WhatsApp Number</label>
-              <div style={{ display: "grid", gridTemplateColumns: "minmax(120px, 160px) 1fr", gap: 8 }}>
-                <select
+              <label htmlFor="wa-phone" className="form-label">WhatsApp Number</label>
+              <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 3fr)", gap: 8 }}>
+                <select aria-label="Country calling code"
                   className="form-control"
                   value={selectedCountryIso2}
                   onChange={e => setSelectedCountryIso2(e.target.value)}
@@ -208,6 +201,7 @@ export default function WhatsAppModal({
                 </select>
                 <input
                   className="form-control"
+                  id="wa-phone"
                   type="tel"
                   value={phoneNumber}
                   onChange={e => setPhoneNumber(e.target.value)}
@@ -219,13 +213,13 @@ export default function WhatsAppModal({
 
             {/* Message */}
             <div className="form-group" style={{ flex: 1 }}>
-              <label className="form-label">
+              <label className="form-label" htmlFor="wa-message">
                 Message
                 <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--text-muted)", fontWeight: 400 }}>
                   {message.length} / 4096
                 </span>
               </label>
-              <textarea
+              <textarea id="wa-message"
                 className="form-control"
                 value={message}
                 onChange={e => setMessage(e.target.value)}
@@ -234,7 +228,7 @@ export default function WhatsAppModal({
                 style={{ minHeight: 160, resize: "vertical" }}
               />
               <div className="form-hint">
-                Use *text* for <strong>bold</strong> in WhatsApp
+                Review the message here. Send it in WhatsApp.
               </div>
             </div>
 
@@ -255,7 +249,7 @@ export default function WhatsAppModal({
                 className="btn"
                 style={{
                   flex: 1,
-                  background: "#25D366",
+                  background: "#116B48",
                   color: "#fff",
                   border: "none",
                   fontWeight: 600,
@@ -266,7 +260,7 @@ export default function WhatsAppModal({
                 }}
               >
                 <WaIcon size={15} />
-                {isSending ? "Opening…" : "Send via WhatsApp"}
+                {isSending ? "Opening…" : "Open WhatsApp"}
               </button>
             </div>
           </form>
@@ -333,6 +327,6 @@ export default function WhatsAppModal({
           .wa-modal-body > div:last-child { display: none; }
         }
       `}} />
-    </div>
+    </Dialog>
   );
 }

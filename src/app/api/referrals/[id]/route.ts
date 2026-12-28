@@ -1,3 +1,4 @@
+import { referralTransaction } from "@/server/referralTransaction";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import mongoose from "mongoose";
@@ -36,11 +37,14 @@ export async function GET(_req: Request, { params }: Params) {
   }
 
   const [rawPolicies, payments] = await Promise.all([
-    Customer.find({ agentId, referredById: id }).sort({ startDate: -1 }).lean(),
+    Customer.find({ agentId, referredById: id })
+      .select("customerName policyNumber type premiumAmount premiumWithoutGst startDate referralAgentCode commissionType commissionValue premiumPaidByAgency policyType ownDamagePremium thirdPartyPremium details.policyType details.ownDamagePremium details.thirdPartyPremium")
+      .sort({ startDate: -1 }).lean(),
     ReferralPayment.find({ agentId, referralId: id }).sort({ date: -1 }).lean(),
   ]);
 
-  const policies = rawPolicies.map((policy: Record<string, unknown>) => ({
+  const paymentsOnly = new URL(_req.url).searchParams.get("view") === "payments";
+  const policies = paymentsOnly ? [] : rawPolicies.map((policy: Record<string, unknown>) => ({
     ...policy,
     commissionAmount: commissionAmount(policy),
     commissionBase: commissionBaseAmount(policy),
@@ -54,7 +58,7 @@ export async function GET(_req: Request, { params }: Params) {
 
   const summary = summarizeReferralLedger(rawPolicies, paymentInputs);
 
-  const policyStatuses = computePolicyStatuses(
+  const policyStatuses = paymentsOnly ? [] : computePolicyStatuses(
     rawPolicies.map((p: Record<string, unknown>) => ({
       ...p,
       _id: String(p._id),
@@ -63,7 +67,8 @@ export async function GET(_req: Request, { params }: Params) {
     paymentInputs,
   );
 
-  return NextResponse.json({ referral, policies, payments, summary, policyStatuses });
+  const member = paymentsOnly ? { _id: referral._id, name: referral.name, phone: referral.phone, email: referral.email } : referral;
+  return NextResponse.json({ referral: member, policies, payments, summary, policyStatuses });
 }
 
 // ── DELETE /api/referrals/:id ───────────────────────────────────────────────────
@@ -81,23 +86,13 @@ export async function DELETE(_req: Request, { params }: Params) {
   const agentId = session.user.id;
   await connectDB();
 
-  const referral = await ReferralMember.findOne({ _id: id, agentId });
-  if (!referral) {
-    return NextResponse.json({ error: "Referral not found" }, { status: 404 });
-  }
-
-  const [policyCount, paymentCount] = await Promise.all([
-    Customer.countDocuments({ agentId, referredById: id }),
-    ReferralPayment.countDocuments({ agentId, referralId: id }),
-  ]);
-
-  if (policyCount > 0 || paymentCount > 0) {
-    return NextResponse.json(
-      { error: "Cannot delete referral with existing policies or payments" },
-      { status: 409 },
+  return referralTransaction(agentId, [id], async tx => {
+    const hasPolicies = await Customer.exists({ agentId, referredById: id }).session(tx);
+    const hasPayments = await ReferralPayment.exists({ agentId, referralId: id }).session(tx);
+    if (hasPolicies || hasPayments) return NextResponse.json(
+      { error: "Cannot delete referral with existing policies or payments" }, { status: 409 },
     );
-  }
-
-  await ReferralMember.deleteOne({ _id: id, agentId });
-  return NextResponse.json({ message: "Referral deleted" });
+    await ReferralMember.deleteOne({ _id: id, agentId }, { session: tx });
+    return NextResponse.json({ message: "Referral deleted" });
+  });
 }

@@ -40,22 +40,27 @@ const AgentSchema = new mongoose.Schema({
     default: false,
   },
   verificationToken: {
+    select: false,
     type: String,
     default: null,
   },
   verificationTokenExpires: {
+    select: false,
     type: Date,
     default: null,
   },
   resetPasswordToken: {
+    select: false,
     type: String,
     default: null,
   },
   resetPasswordExpires: {
+    select: false,
     type: Date,
     default: null,
   },
   // Subscription & Account Management
+  sessionVersion: { type: Number, default: 0 },
   isAdmin: {
     type: Boolean,
     default: false,
@@ -88,7 +93,7 @@ AgentSchema.index(
   { verificationToken: 1, verificationTokenExpires: 1 },
   {
     partialFilterExpression: {
-      verificationToken: { $exists: true, $ne: null },
+      verificationToken: { $type: 'string' },
     },
   }
 );
@@ -97,10 +102,11 @@ AgentSchema.index(
   { resetPasswordToken: 1 },
   {
     partialFilterExpression: {
-      resetPasswordToken: { $exists: true, $ne: null },
+      resetPasswordToken: { $type: 'string' },
     },
   }
 );
 
 // Prevent model recompilation during Next.js hot reloads
+if (mongoose.models.Agent && !mongoose.models.Agent.schema.path('sessionVersion')) mongoose.deleteModel('Agent');
 export default mongoose.models.Agent || mongoose.model('Agent', AgentSchema);

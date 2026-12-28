@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, useCallback, useEffect } from "react";
+import { useState, useRef, useEffect } from "react";
 import { formatCurrency, formatDate, daysUntilExpiry } from "@/lib/utils";
 import PolicyBadge from "@/components/PolicyBadge";
 import StatusBadge from "@/components/StatusBadge";
@@ -22,9 +22,9 @@ import {
   TrendingUp,
   ArrowRight,
   Plus,
-  RefreshCw,
 } from "lucide-react";
-import { formatDistanceToNow } from "date-fns";
+import { PageHeader, QueryError } from "@/components/Workspace";
+import { expiryPreview } from "@/lib/policyView";
 import { PolicyType } from "@/lib/types";
 
 const typeConfig: Record<
@@ -58,7 +58,25 @@ async function fetchDashboardStats(range?: { from?: string; to?: string }) {
     endDate:        p.endDate,
     daysUntilExpiry: daysUntilExpiry(p.endDate),
   }));
-  return { ...data, expiring: serializedExpiring };
+  return { ...data, typeCountMap: data.typeCounts, expiring: serializedExpiring };
+}
+
+function Metric({ label, value, icon: Icon, children }: {
+  label: string;
+  value: string | number;
+  icon: typeof Users;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="stat-card portfolio-metric">
+      <div className="stat-card-header">
+        <span>{label}</span>
+        <Icon size={17} aria-hidden />
+      </div>
+      <strong>{value}</strong>
+      {children}
+    </div>
+  );
 }
 
 export default function DashboardClient({ initialData }: { initialData: any }) {
@@ -73,118 +91,94 @@ export default function DashboardClient({ initialData }: { initialData: any }) {
   const [dataUpdatedAt,  setDataUpdatedAt]  = useState<number | null>(null);
   const [analyticsData,  setAnalyticsData]  = useState<any>(null);
 
+  const [analyticsFailed, setAnalyticsFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [failure, setFailure] = useState("");
+  const [period, setPeriod] = useState(String(currentYear));
+  const request = useRef(0);
+
   useEffect(() => {
-    fetch("/api/dashboard/analytics")
-      .then(res => res.json())
-      .then(data => setAnalyticsData(data))
-      .catch(err => console.error("Failed to fetch analytics", err));
-  }, []);
+    const controller = new AbortController();
+    fetch("/api/dashboard/analytics", { signal: controller.signal })
+      .then(res => {
+        if (!res.ok) throw new Error();
+        return res.json();
+      })
+      .then(setAnalyticsData)
+      .catch(() => { if (!controller.signal.aborted) setAnalyticsFailed(true); });
+    return () => controller.abort();
+  }, [attempt]);
 
-  const refetch = useCallback(async (range = premiumRange) => {
-    setIsFetching(true);
-    try {
-      const fresh = await fetchDashboardStats(
-        premiumRangeMode === "all-time" ? undefined : range,
-      );
-      setData(fresh);
-      setDataUpdatedAt(Date.now());
-    } catch (err) {
-      console.error("[DashboardClient] Refresh failed:", err);
-    } finally {
+  async function refetch(mode = premiumRangeMode, range = premiumRange) {
+    const id = ++request.current;
+    setFailure("");
+    if (mode === "custom" && (!range.from || !range.to || range.from > range.to)) {
       setIsFetching(false);
+      setFailure("Choose a valid start and end date.");
+      return;
     }
-  }, [premiumRange, premiumRangeMode]);
-
-  const changePremiumRange = useCallback(async (mode: string) => {
-    setPremiumRangeMode(mode);
-    let range = premiumRange;
-    if (mode === "current-year")  range = { from: `${currentYear}-01-01`,     to: `${currentYear}-12-31`     };
-    if (mode === "previous-year") range = { from: `${currentYear - 1}-01-01`, to: `${currentYear - 1}-12-31` };
-    if (mode !== "all-time" && mode !== "custom") setPremiumRange(range);
     setIsFetching(true);
     try {
       const fresh = await fetchDashboardStats(mode === "all-time" ? undefined : range);
+      if (id !== request.current) return;
       setData(fresh);
+      setPeriod(mode === "all-time" ? "All time" : mode === "custom"
+        ? `${formatDate(range.from)} – ${formatDate(range.to)}` : range.from.slice(0, 4));
       setDataUpdatedAt(Date.now());
+    } catch {
+      if (id === request.current) setFailure("Update failed. Showing the previous figures.");
     } finally {
-      setIsFetching(false);
+      if (id === request.current) setIsFetching(false);
     }
-  }, [currentYear, premiumRange]);
+  }
+
+  function changePremiumRange(mode: string) {
+    setPremiumRangeMode(mode);
+    const year = mode === "previous-year" ? currentYear - 1 : currentYear;
+    const range = mode.endsWith("-year")
+      ? { from: `${year}-01-01`, to: `${year}-12-31` }
+      : premiumRange;
+    setPremiumRange(range);
+    void refetch(mode, range);
+  }
 
   const { total, typeCountMap, expiring, totalPremium, recent } = data;
 
   // Derive active count from analytics if available
   const activeCount   = analyticsData?.statusSummary?.active   ?? "—";
-  const expiringTotal = analyticsData?.statusSummary?.expiring  ?? expiring?.length ?? 0;
 
   return (
-    <div>
-      {/* ── Topbar sync row ── */}
-      <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 20 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--text-muted)", fontSize: 13 }}>
-          <span suppressHydrationWarning>
-            {dataUpdatedAt ? `Last synced ${formatDistanceToNow(dataUpdatedAt)} ago` : "Synced"}
-          </span>
-          <button
-            onClick={() => refetch()}
-            className="btn btn-ghost btn-sm"
-            disabled={isFetching}
-            title="Force Refresh"
-          >
-            <RefreshCw size={14} className={isFetching ? "spin" : ""} />
-          </button>
-        </div>
-      </div>
+    <div className="workspace-dashboard">
+      <PageHeader title="Dashboard" subtitle="Portfolio and upcoming renewals"
+        busy={isFetching} updated={dataUpdatedAt} refresh={() => refetch()}>
+        <Link href="/dashboard/customers/new" className="btn btn-primary">
+          <Plus size={16} /> Add policy
+        </Link>
+      </PageHeader>
+      {failure && <QueryError busy={isFetching} retry={() => refetch()}>{failure}</QueryError>}
+      {analyticsFailed && (
+        <QueryError busy={false} retry={() => { setAnalyticsFailed(false); setAttempt(n => n + 1); }}>
+          Active count and charts unavailable.
+        </QueryError>
+      )}
 
       {/* ── Primary KPI Row (4 cards only) ── */}
       <div className="stat-grid kpi-grid" style={{ marginBottom: 24 }}>
 
-        {/* 1. Total Policies */}
-        <div className="stat-card" style={{ borderLeft: "4px solid var(--primary)" }}>
-          <div className="stat-card-header">
-            <div className="stat-card-icon" style={{ background: "var(--primary-light)", color: "var(--primary)" }}>
-              <Users size={20} />
-            </div>
-            <span className="stat-card-badge" style={{ background: "var(--primary-light)", color: "var(--primary)" }}>
-              All Types
-            </span>
-          </div>
-          <div className="stat-card-value" style={{ color: "var(--primary)" }}>{total}</div>
-          <div className="stat-card-label">Total Policies</div>
-        </div>
-
-        {/* 2. Active Policies */}
-        <div className="stat-card" style={{ borderLeft: "4px solid var(--status-active)" }}>
-          <div className="stat-card-header">
-            <div className="stat-card-icon" style={{ background: "var(--status-active-bg)", color: "var(--status-active)" }}>
-              <Shield size={20} />
-            </div>
-            <span className="stat-card-badge" style={{ background: "var(--status-active-bg)", color: "var(--status-active)" }}>
-              Live
-            </span>
-          </div>
-          <div className="stat-card-value" style={{ color: "var(--status-active)" }}>{activeCount}</div>
-          <div className="stat-card-label">Active Policies</div>
-        </div>
-
-        {/* 3. Total Premium (with range selector) */}
-        <div className="stat-card" style={{ borderLeft: "4px solid #059669" }}>
-          <div className="stat-card-header">
-            <div className="stat-card-icon" style={{ background: "#d1fae5", color: "#059669" }}>
-              <TrendingUp size={20} />
-            </div>
-            <span className="stat-card-badge" style={{ background: "#d1fae5", color: "#059669" }}>Revenue</span>
-          </div>
-          <div className="stat-card-value" style={{ color: "#059669", fontSize: 20, letterSpacing: "-0.5px" }}>
-            {formatCurrency(totalPremium)}
-          </div>
-          <div className="stat-card-label">Total Premium</div>
+        <Metric label="Total policies" value={total} icon={Users} />
+        <Metric label="Active policies" value={activeCount} icon={Shield} />
+        <Metric label="Expiring within 30 days" value={expiryPreview(expiring.length)} icon={AlertTriangle}>
+          <Link className="metric-link" href="/dashboard/customers?filter=expiring">
+            View all expiries <ArrowRight size={14} />
+          </Link>
+        </Metric>
+        <Metric label={`Premium · ${period}`} value={formatCurrency(totalPremium)} icon={TrendingUp}>
           <select
-            className="form-select"
+            className="form-control"
             aria-label="Premium duration"
             value={premiumRangeMode}
             onChange={(e) => changePremiumRange(e.target.value)}
-            style={{ marginTop: 10, fontSize: 12, padding: "5px 8px", width: "100%" }}
+            style={{ padding: "5px 8px" }}
           >
             <option value="current-year">Current Year</option>
             <option value="previous-year">Previous Year</option>
@@ -192,104 +186,25 @@ export default function DashboardClient({ initialData }: { initialData: any }) {
             <option value="custom">Custom Range</option>
           </select>
           {premiumRangeMode === "custom" && (
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginTop: 8 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 6, marginTop: 8 }}>
               <input
-                type="date" className="form-input" aria-label="From date"
+                type="date" className="form-control" aria-label="From date"
                 value={premiumRange.from}
                 onChange={(e) => setPremiumRange(r => ({ ...r, from: e.target.value }))}
                 onBlur={() => refetch()}
               />
               <input
-                type="date" className="form-input" aria-label="To date"
+                type="date" className="form-control" aria-label="To date"
                 value={premiumRange.to}
                 onChange={(e) => setPremiumRange(r => ({ ...r, to: e.target.value }))}
                 onBlur={() => refetch()}
               />
             </div>
           )}
-        </div>
-
-        {/* 4. Expiring Soon */}
-        <div className="stat-card" style={{ borderLeft: "4px solid var(--status-expiring)" }}>
-          <div className="stat-card-header">
-            <div className="stat-card-icon" style={{ background: "var(--status-expiring-bg)", color: "var(--status-expiring)" }}>
-              <AlertTriangle size={20} />
-            </div>
-            <span className="stat-card-badge" style={{ background: "var(--status-expiring-bg)", color: "var(--status-expiring)" }}>
-              Alert
-            </span>
-          </div>
-          <div className="stat-card-value" style={{ color: "var(--status-expiring)" }}>
-            {expiring?.length ?? 0}
-          </div>
-          <div className="stat-card-label">Expiring in 30 Days</div>
-          {(expiring?.length ?? 0) > 0 && (
-            <Link
-              href="/dashboard/customers?filter=expiring"
-              className="btn btn-sm btn-ghost"
-              style={{ marginTop: 10, fontSize: 11, padding: "4px 8px" }}
-            >
-              View all <ArrowRight size={11} />
-            </Link>
-          )}
-        </div>
+        </Metric>
       </div>
 
-      {/* ── Policy Type Breakdown (compact table, replaces per-type cards) ── */}
-      <div className="card" style={{ marginBottom: 24 }}>
-        <div className="card-header">
-          <span className="card-title">Policy Type Breakdown</span>
-          <Link href="/dashboard/customers/new" className="btn btn-sm btn-primary">
-            <Plus size={13} /> Add Policy
-          </Link>
-        </div>
-        <div className="card-body" style={{ padding: "8px 0" }}>
-          <div className="type-breakdown-grid">
-            {(Object.keys(typeConfig) as PolicyType[]).map((type) => {
-              const cfg  = typeConfig[type];
-              const Icon = cfg.icon;
-              const count = typeCountMap?.[type] ?? 0;
-              return (
-                <Link
-                  key={type}
-                  href={`/dashboard/customers?type=${type}`}
-                  className="type-breakdown-cell"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    padding: "12px 16px",
-                    borderRight: "1px solid var(--border-light)",
-                    borderBottom: "1px solid var(--border-light)",
-                    textDecoration: "none",
-                    transition: "background .15s",
-                  }}
-                  onMouseEnter={e => (e.currentTarget.style.background = cfg.bg)}
-                  onMouseLeave={e => (e.currentTarget.style.background = "")}
-                >
-                  <div style={{
-                    width: 32, height: 32, borderRadius: 8,
-                    background: cfg.bg, color: cfg.color,
-                    display: "flex", alignItems: "center", justifyContent: "center",
-                    flexShrink: 0,
-                  }}>
-                    <Icon size={15} />
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 18, fontWeight: 800, color: cfg.color, lineHeight: 1 }}>{count}</div>
-                    <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>{cfg.label}</div>
-                  </div>
-                </Link>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* ── Analytics Charts ── */}
-      <DashboardCharts analyticsData={analyticsData} />
-
-      {/* ── Bottom Row: Expiring + Recently Added ── */}
+      {/* ── Renewal queue: Expiring + Recently Added ── */}
       <div className="dashboard-row">
         <ExpiringPoliciesClient expiring={expiring} />
 
@@ -319,10 +234,10 @@ export default function DashboardClient({ initialData }: { initialData: any }) {
                     <line x1="44" y1="48" x2="52" y2="48" stroke="white" strokeWidth="2.5" strokeLinecap="round"/>
                   </svg>
                 </div>
-                <h3>No customers yet</h3>
+                <h3>No policies yet</h3>
                 <p>Add your first customer to get started.</p>
                 <Link href="/dashboard/customers/new" className="btn btn-primary btn-sm" style={{ marginTop: 12 }}>
-                  <Plus size={14} /> Add Customer
+                  <Plus size={14} /> Add policy
                 </Link>
               </div>
             ) : (
@@ -356,6 +271,55 @@ export default function DashboardClient({ initialData }: { initialData: any }) {
           </div>
         </div>
       </div>
+      {/* ── Policy Type Breakdown (compact table, replaces per-type cards) ── */}
+      <div className="card" style={{ marginBottom: 24 }}>
+        <div className="card-header">
+          <span className="card-title">Policy Type Breakdown</span>
+        </div>
+        <div className="card-body" style={{ padding: "8px 0" }}>
+          <div className="type-breakdown-grid">
+            {(Object.keys(typeConfig) as PolicyType[]).map((type) => {
+              const cfg  = typeConfig[type];
+              const Icon = cfg.icon;
+              const count = typeCountMap?.[type] ?? 0;
+              return (
+                <Link
+                  key={type}
+                  href={`/dashboard/customers?type=${type}`}
+                  className="type-breakdown-cell"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                    padding: "12px 16px",
+                    borderRight: "1px solid var(--border-light)",
+                    borderBottom: "1px solid var(--border-light)",
+                    textDecoration: "none",
+                    transition: "background .15s",
+                  }}
+                >
+                  <div style={{
+                    width: 32, height: 32, borderRadius: 8,
+                    background: cfg.bg, color: cfg.color,
+                    display: "flex", alignItems: "center", justifyContent: "center",
+                    flexShrink: 0,
+                  }}>
+                    <Icon size={15} />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 18, fontWeight: 700, color: "var(--text)", lineHeight: 1 }}>{count}</div>
+                    <div style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 4 }}>{cfg.label}</div>
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* ── Analytics Charts ── */}
+      {!analyticsFailed && <DashboardCharts analyticsData={analyticsData} />}
+
     </div>
   );
 }

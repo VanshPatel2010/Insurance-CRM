@@ -1,3 +1,5 @@
+import { referralTransaction } from "@/server/referralTransaction";
+import { reconcileAccount } from "@/lib/customerPayments";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
@@ -24,9 +26,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
     _id: id,
     agentId: session.user.id,
   })
-    .populate("companyId", "name")
-    .populate("familyGroupId", "familyName primaryPolicyholderName")
-    .populate("referredById", "name phone email")
+    .populate({ path: "companyId", select: "name", match: { agentId: session.user.id } })
+    .populate({ path: "familyGroupId", select: "familyName primaryPolicyholderName primaryPhone", match: { agentId: session.user.id } })
+    .populate({ path: "referredById", select: "name phone email", match: { agentId: session.user.id } })
     .lean();
 
   if (!customer) {
@@ -100,11 +102,12 @@ export async function PUT(req: NextRequest, { params }: Params) {
     // payments are now tracked in the ReferralPayment ledger model
     paymentReceivedFromReferral: _legacyReceived,
     paymentSentToReferral: _legacySent,
-    /* eslint-disable @typescript-eslint/no-unused-vars */
+
     _id: _i,
     agentId: _a,
     createdAt: _c,
-    /* eslint-enable */
+
+    initialAdvance: _initial, customerAccount: _account,
     details: submittedDetails,
     ...rest
   } = data as any;
@@ -124,6 +127,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
   }
 
+  if ([familyGroupId, companyId, referredById].some(value => value != null && value !== "" &&
+    (typeof value !== "string" || !/^[a-f0-9]{24}$/i.test(value)))) {
+    return NextResponse.json({ error: "Invalid linked record" }, { status: 400 });
+  }
   if (familyGroupId) {
     const family = await FamilyGroup.findOne({
       _id: familyGroupId,
@@ -168,6 +175,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
         : []
       : customer.additionalPhones ?? [];
 
+  const previousReferral = customer.referredById ?? null;
   Object.assign(customer, {
     ...(type && { type }),
     ...(customerName && { customerName }),
@@ -200,22 +208,30 @@ export async function PUT(req: NextRequest, { params }: Params) {
   });
 
   try {
-  await customer.save();
-  return NextResponse.json(customer);
-} catch (error: any) {
-  if (
-    error?.code === 11000 &&
-    error?.keyPattern?.agentId &&
-    error?.keyPattern?.policyNumber
-  ) {
-    return NextResponse.json(
-      { error: `Policy number "${policyNumber}" already exists.` },
-      { status: 409 }
-    );
-  }
+    // Document save predicates are not cast. Use the scoped document's ObjectId.
+    customer.$where = { agentId: customer.agentId, referredById: previousReferral };
+    if (previousReferral || referredById) {
+      return await referralTransaction(session.user.id, [previousReferral, referredById], async tx => {
+        await customer.save({ session: tx });
+        return NextResponse.json(customer);
+      });
+    }
+    await customer.save();
+    return NextResponse.json(customer);
+  } catch (error: any) {
+    if (
+      error?.code === 11000 &&
+      error?.keyPattern?.agentId &&
+      error?.keyPattern?.policyNumber
+    ) {
+      return NextResponse.json(
+        { error: `Policy number "${policyNumber}" already exists.` },
+        { status: 409 }
+      );
+    }
 
-  return NextResponse.json({ error: "Failed to update customer" }, { status: 500 });
-}
+    return NextResponse.json({ error: "Failed to update customer" }, { status: 500 });
+  }
 }
 
 // ── DELETE /api/customers/[id] ─────────────────────────────────────────────────
@@ -228,12 +244,31 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   const { id } = await params;
   await connectDB();
 
-  const deleted = await Customer.findOneAndDelete({
+  const policy = await Customer.findOne({ _id: id, agentId: session.user.id }).select("customerAccount referredById").lean();
+  if (!policy) return NextResponse.json({ error: "Customer not found" }, { status: 404 });
+  const account = policy.customerAccount;
+  if (account && (!reconcileAccount(account) || account.balance !== 0))
+    return NextResponse.json({ error: "Reconcile and settle the customer balance before deletion." }, { status: 409 });
+
+  const filter = {
+    referredById: policy.referredById ?? null,
+    "customerAccount.revision": account?.revision ?? { $exists: false },
+    "customerAccount.balance": account ? 0 : { $exists: false },
     _id: id,
     agentId: session.user.id,
-  });
+  };
+  if (policy.referredById) {
+    return referralTransaction(session.user.id, [policy.referredById], async tx => {
+      const removed = await Customer.findOneAndDelete(filter, { session: tx });
+      return removed ? NextResponse.json({ message: "Customer deleted successfully" }) :
+        NextResponse.json({ error: "Policy changed. Review before deleting." }, { status: 409 });
+    });
+  }
+  const deleted = await Customer.findOneAndDelete(filter);
 
   if (!deleted) {
+    if (await Customer.exists({ _id: id, agentId: session.user.id }))
+      return NextResponse.json({ error: "Settle the customer balance before deleting this policy." }, { status: 409 });
     return NextResponse.json({ error: "Customer not found" }, { status: 404 });
   }
 

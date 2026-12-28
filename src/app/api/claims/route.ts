@@ -48,7 +48,7 @@ export async function GET(req: NextRequest) {
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
-      .populate("customerId", "customerName policyNumber type")
+      .populate({ path: "customerId", select: "customerName policyNumber type", match: { agentId: session.user.id } })
       .lean(),
   ]);
 
@@ -75,7 +75,7 @@ export async function POST(req: NextRequest) {
 
   const { customerId, claimNumber, claimDate, description, claimAmount, status } = body;
 
-  if (!customerId || !claimNumber || !claimDate || !claimAmount) {
+  if (typeof customerId !== "string" || !/^[a-f0-9]{24}$/i.test(customerId) || !claimNumber || !claimDate || !claimAmount) {
     return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
   }
 

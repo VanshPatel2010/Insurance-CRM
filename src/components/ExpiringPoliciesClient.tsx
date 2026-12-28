@@ -33,8 +33,8 @@ function WhatsAppIcon({ size = 14 }: { size?: number }) {
 
 /** Returns urgency colour based on days remaining */
 function urgencyStyle(days: number): React.CSSProperties {
-  if (days === 0) return { color: "#fff", background: "var(--status-expired)", borderRadius: 4, padding: "2px 7px" };
-  if (days <= 7)  return { color: "#fff", background: "var(--status-expiring)", borderRadius: 4, padding: "2px 7px" };
+  if (days === 0) return { color: "var(--status-expired)", background: "var(--status-expired-bg)", borderRadius: 4, padding: "2px 7px" };
+  if (days <= 7)  return { color: "var(--status-expiring)", background: "var(--status-expiring-bg)", borderRadius: 4, padding: "2px 7px" };
   return { color: "var(--status-expiring)", fontWeight: 700 };
 }
 
@@ -57,11 +57,10 @@ export default function ExpiringPoliciesClient({
             <AlertTriangle size={15} style={{ color: "var(--status-expiring)" }} />
             Expiring Soon
           </span>
-          {expiring.length > 0 && (
-            <Link href="/dashboard/customers?filter=expiring" className="btn btn-sm btn-ghost">
-              View all <ArrowRight size={13} />
-            </Link>
-          )}
+
+          <Link href="/dashboard/customers?filter=expiring" className="btn btn-sm btn-ghost">
+            View all <ArrowRight size={13} />
+          </Link>
         </div>
 
         <div className="card-body" style={{ padding: "12px 20px" }}>
@@ -84,7 +83,7 @@ export default function ExpiringPoliciesClient({
                 <div key={p._id} className="expiry-item">
                   <PolicyBadge type={p.type as PolicyType} />
                   <div className="expiry-item-info">
-                    <div className="expiry-item-name">{p.customerName}</div>
+                    <Link className="expiry-item-name" href={`/dashboard/customers/${p._id}`}>{p.customerName}</Link>
                     <div className="expiry-item-meta">
                       {p.policyNumber} · Expires {formatDate(p.endDate)}
                     </div>
@@ -92,7 +91,7 @@ export default function ExpiringPoliciesClient({
 
                   {/* Urgency badge */}
                   <span className="expiry-days" style={urgencyStyle(days)}>
-                    {days === 0 ? "Today!" : days === 1 ? "1 day" : `${days}d`}
+                    {days === 0 ? "Due today" : days === 1 ? "1 day" : `${days}d`}
                   </span>
 
                   {/* Action buttons */}
@@ -108,28 +107,15 @@ export default function ExpiringPoliciesClient({
                           endDate:      formatDate(p.endDate),
                         })
                       }
-                      className="btn btn-sm"
-                      style={{
-                        background: "rgba(37,211,102,.12)",
-                        color: "#25D366",
-                        border: "1px solid rgba(37,211,102,.3)",
-                        padding: "5px 8px",
-                      }}
-                      title={`Send WhatsApp reminder to ${p.customerName}`}
-                      onMouseEnter={e => {
-                        (e.currentTarget as HTMLButtonElement).style.background = "#25D366";
-                        (e.currentTarget as HTMLButtonElement).style.color = "#fff";
-                      }}
-                      onMouseLeave={e => {
-                        (e.currentTarget as HTMLButtonElement).style.background = "rgba(37,211,102,.12)";
-                        (e.currentTarget as HTMLButtonElement).style.color = "#25D366";
-                      }}
+                      className="btn btn-sm reminder-action"
+                      aria-label={`Preview WhatsApp reminder for ${p.customerName}`}
+                      title="Preview WhatsApp reminder"
                     >
                       <WhatsAppIcon size={14} />
                     </button>
 
                     {/* View */}
-                    <Link href={`/dashboard/customers/${p._id}`} className="btn btn-sm btn-ghost" title="View policy">
+                    <Link href={`/dashboard/customers/${p._id}`} className="btn btn-sm btn-ghost" aria-label={`View policy ${p.policyNumber}`} title="View policy">
                       <Eye size={13} />
                     </Link>
                   </div>

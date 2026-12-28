@@ -1,12 +1,13 @@
+import { paymentDate, validDate } from "@/lib/businessDates";
+import { validRequestId } from "@/lib/customerPayments";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import mongoose from "mongoose";
 import { authOptions } from "@/lib/authOptions";
 import { connectDB } from "@/lib/mongodb";
-import Customer from "@/models/Customer";
-import ReferralMember from "@/models/ReferralMember";
+import { referralTransaction, referralBalance } from "@/server/referralTransaction";
 import ReferralPayment from "@/models/ReferralPayment";
-import { summarizeReferralLedger, round2 } from "@/lib/referralMath";
+import { round2 } from "@/lib/referralMath";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -38,20 +39,12 @@ export async function GET(req: NextRequest, { params }: Params) {
   const fromParam = searchParams.get("from");
   const toParam = searchParams.get("to");
 
-  if (fromParam) {
-    const fromDate = new Date(fromParam);
-    if (!isNaN(fromDate.getTime())) {
-      dateFilter.$gte = fromDate;
-    }
+  if ((fromParam && !validDate(fromParam)) || (toParam && !validDate(toParam)) ||
+      (fromParam && toParam && fromParam > toParam)) {
+    return NextResponse.json({ error: "Invalid date range" }, { status: 400 });
   }
-  if (toParam) {
-    const toDate = new Date(toParam);
-    if (!isNaN(toDate.getTime())) {
-      // Inclusive: end of day
-      toDate.setHours(23, 59, 59, 999);
-      dateFilter.$lte = toDate;
-    }
-  }
+  if (fromParam) dateFilter.$gte = new Date(fromParam + "T00:00:00+05:30");
+  if (toParam) dateFilter.$lte = new Date(toParam + "T23:59:59.999+05:30");
 
   const filter: Record<string, unknown> = { agentId, referralId: id };
   if (Object.keys(dateFilter).length > 0) {
@@ -99,17 +92,16 @@ export async function POST(req: NextRequest, { params }: Params) {
   }
 
   // ── Validate amount ──────────────────────────────────────────────────────
+  if ((typeof body.amount !== "number" && typeof body.amount !== "string") ||
+      !/^\d+(\.\d{1,2})?$/.test(String(body.amount))) {
+    return NextResponse.json({ error: "Use a positive amount with up to two decimal places." }, { status: 400 });
+  }
   const rawAmount = Number(body.amount);
   if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
     return NextResponse.json({ error: "amount must be a positive finite number" }, { status: 400 });
   }
   if (rawAmount > 99_99_999) {
     return NextResponse.json({ error: "amount exceeds maximum allowed (₹99,99,999)" }, { status: 400 });
-  }
-  // Max 2 decimal places check
-  const decimalStr = String(rawAmount).split(".")[1];
-  if (decimalStr && decimalStr.length > 2) {
-    return NextResponse.json({ error: "amount must have at most 2 decimal places" }, { status: 400 });
   }
   const amount = round2(rawAmount);
 
@@ -122,6 +114,10 @@ export async function POST(req: NextRequest, { params }: Params) {
     );
   }
 
+  if ((body.note != null && typeof body.note !== "string") ||
+      (body.reference != null && typeof body.reference !== "string")) {
+    return NextResponse.json({ error: "Invalid payment details" }, { status: 400 });
+  }
   // If mode is adjustment, note is required
   if (mode === "adjustment" && !body.note?.trim()) {
     return NextResponse.json(
@@ -131,89 +127,63 @@ export async function POST(req: NextRequest, { params }: Params) {
   }
 
   // ── Validate date ────────────────────────────────────────────────────────
-  const parsedDate = new Date(body.date);
-  if (isNaN(parsedDate.getTime())) {
-    return NextResponse.json({ error: "date must be a valid date" }, { status: 400 });
-  }
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  tomorrow.setHours(23, 59, 59, 999);
-  if (parsedDate > tomorrow) {
-    return NextResponse.json({ error: "date cannot be more than 1 day in the future" }, { status: 400 });
-  }
-
-  await connectDB();
-
-  // ── Idempotency check ────────────────────────────────────────────────────
-  const clientRequestId = body.clientRequestId ? String(body.clientRequestId).trim().slice(0, 100) : undefined;
-  if (clientRequestId) {
-    const existing = await ReferralPayment.findOne({ agentId, clientRequestId }).lean();
-    if (existing) {
-      return NextResponse.json({ payment: existing }, { status: 200 });
-    }
-  }
-
-  // ── Verify referral exists and belongs to agent ──────────────────────────
-  const referral = await ReferralMember.findOne({ _id: id, agentId }).lean();
-  if (!referral) {
-    return NextResponse.json({ error: "Referral not found" }, { status: 404 });
-  }
-
-  // ── Fetch policies and non-voided payments for balance computation ───────
-  const [policies, payments] = await Promise.all([
-    Customer.find({ agentId, referredById: id }).lean(),
-    ReferralPayment.find({ agentId, referralId: id, voidedAt: null }).lean(),
-  ]);
-
-  const currentSummary = summarizeReferralLedger(policies, payments);
-  const currentBalance = currentSummary.balance;
-
-  // ── Expected-balance optimistic lock ─────────────────────────────────────
-  if (body.expectedBalance !== undefined && body.expectedBalance !== null) {
-    const expected = Number(body.expectedBalance);
-    if (Number.isFinite(expected) && Math.abs(expected - currentBalance) > 0.005) {
-      return NextResponse.json(
-        { code: "BALANCE_CHANGED", currentBalance },
-        { status: 409 },
-      );
-    }
-  }
-
-  // ── Check for overpayment ────────────────────────────────────────────────
-  // Compute what the new balance would be after this payment
-  const balanceDelta = direction === "sent" ? -amount : amount;
-  const newBalance = round2(currentBalance + balanceDelta);
-  let warning: string | undefined;
-  if (
-    (currentBalance > 0.005 && newBalance < -0.005) ||
-    (currentBalance < -0.005 && newBalance > 0.005)
-  ) {
-    warning = "OVERPAYMENT";
-  }
-
-  // ── Create payment ──────────────────────────────────────────────────────
+  const parsedDate = paymentDate(body.date);
+  if (!parsedDate) return NextResponse.json({ error: "Enter a valid date up to tomorrow." }, { status: 400 });
+  const clientRequestId = body.clientRequestId;
+  if (clientRequestId !== undefined && !validRequestId(clientRequestId))
+    return NextResponse.json({ error: "Invalid request ID" }, { status: 400 });
   const reference = body.reference ? String(body.reference).trim().slice(0, 200) : "";
   const note = body.note ? String(body.note).trim().slice(0, 500) : "";
 
-  const payment = await ReferralPayment.create({
-    agentId,
-    referralId: id,
-    direction,
-    amount,
-    date: parsedDate,
-    mode,
-    reference,
-    note,
-    clientRequestId: clientRequestId || undefined,
-  });
+  await connectDB();
 
-  const responseBody: Record<string, unknown> = {
-    payment: payment.toObject(),
-    currentBalance: newBalance,
-  };
-  if (warning) {
-    responseBody.warning = warning;
+  async function replay(tx?: mongoose.ClientSession) {
+    const query = ReferralPayment.findOne({ agentId, clientRequestId });
+    if (tx) query.session(tx);
+    const existing = await query.lean();
+    if (!existing) return null;
+    if (existing.voidedAt || String(existing.referralId) !== id.toLowerCase() ||
+        existing.direction !== direction || existing.amount !== amount || existing.mode !== mode ||
+        existing.date.getTime() !== parsedDate!.getTime() || (existing.reference ?? "") !== reference ||
+        (existing.note ?? "") !== note) {
+      return NextResponse.json({ error: "Request ID already used. Review payment history." }, { status: 409 });
+    }
+    return NextResponse.json({ payment: existing });
+  }
+  if (clientRequestId) {
+    const response = await replay();
+    if (response) return response;
   }
 
-  return NextResponse.json(responseBody, { status: 201 });
+  try {
+    return await referralTransaction(agentId, [id], async tx => {
+      if (clientRequestId) {
+        const response = await replay(tx);
+        if (response) return response;
+      }
+      const currentBalance = await referralBalance(agentId, id, tx);
+      if (body.expectedBalance != null) {
+        const expected = Number(body.expectedBalance);
+        if (!Number.isFinite(expected) || Math.abs(expected - currentBalance) > 0.005)
+          return NextResponse.json({ code: "BALANCE_CHANGED", currentBalance }, { status: 409 });
+      }
+      const newBalance = round2(currentBalance + (direction === "sent" ? -amount : amount));
+      const overpaid = (currentBalance > 0.005 && newBalance < -0.005) ||
+        (currentBalance < -0.005 && newBalance > 0.005);
+      const [payment] = await ReferralPayment.create([{
+        agentId, referralId: id, direction, amount, date: parsedDate, mode, reference, note, clientRequestId,
+      }], { session: tx });
+      return NextResponse.json({
+        payment: payment.toObject(), currentBalance: newBalance,
+        ...(overpaid ? { warning: "OVERPAYMENT" } : {}),
+      }, { status: 201 });
+    });
+  } catch (error) {
+    // The aborted session cannot be reused for a duplicate-key lookup.
+    if (clientRequestId && (error as { code?: number }).code === 11000) {
+      const response = await replay();
+      if (response) return response;
+    }
+    return NextResponse.json({ error: "Payment not confirmed. Check history." }, { status: 503 });
+  }
 }
