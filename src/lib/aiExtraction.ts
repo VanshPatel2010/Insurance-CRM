@@ -1,5 +1,5 @@
 // Browser text or scan, with optional server-side PDF parsing.
-import { resolve } from 'path';
+import { pathToFileURL } from 'node:url';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -12,6 +12,7 @@ export type ExtractionSuccess = {
 export type ExtractionFailure = {
   success: false;
   fallbackToManual: true;
+  code: keyof typeof failureMessages;
   message: string;
 };
 
@@ -365,50 +366,30 @@ function normalizeDateString(raw: string): string {
   return raw;
 }
 
-// ─── PDF → Image extraction (Vercel-safe, no canvas rendering) ──────────────
-
-async function extractFirstImageAsBase64(pdfBuffer: Buffer): Promise<string | null> {
-  let task: { destroy(): Promise<void> } | undefined;
+// Used only after upload consent and explicit approval for scan sharing.
+async function renderFirstPage(pdfBuffer: Buffer): Promise<string> {
+  const pdfjs = await loadPdfJs();
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(pdfBuffer), verbosity: 0, maxImageSize: 16000000,
+  });
   try {
-    const pdfjs = await loadPdfJs();
-
-    const data = new Uint8Array(pdfBuffer);
-    const loadingTask = pdfjs.getDocument({
-      data,
-      verbosity: 0, maxImageSize: 16000000,
-      disableFontFace: true,
-      nativeImageDecoderSupport: 'none',
-      standardFontDataUrl: './node_modules/pdfjs-dist/standard_fonts/',
-      cMapUrl: './node_modules/pdfjs-dist/cmaps/',
-    });
-    task = loadingTask;
-    const pdfDoc = await loadingTask.promise;
-
-    const page = await pdfDoc.getPage(1);
-    const resources = page.getResources?.() || {};
-    const XObject = resources.XObject?.getAll?.();
-
-    if (XObject) {
-      for (const xobj of Object.values(XObject)) {
-        try {
-          const xobjData = await xobj as any;
-          if (xobjData.subtype === 'Image' && xobjData.data) {
-            const imgBuffer = Buffer.isBuffer(xobjData.data)
-              ? xobjData.data
-              : Buffer.from(xobjData.data);
-
-            const base64 = imgBuffer.toString('base64');
-            return base64;
-          }
-        } catch { continue; }
-      }
+    const pdf = await task.promise;
+    const page = await pdf.getPage(1);
+    const viewport = page.getViewport({ scale: 2 });
+    const width = Math.ceil(viewport.width);
+    const height = Math.ceil(viewport.height);
+    if (!(width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 16000000))
+      throw new Error("Invalid scan dimensions");
+    // Use PDF.js's own canvas implementation so Path2D objects are compatible.
+    const surface = pdf.canvasFactory.create(width, height);
+    try {
+      await page.render({ canvas: surface.canvas, canvasContext: surface.context, viewport }).promise;
+      return surface.canvas.toBuffer("image/jpeg", 80).toString("base64");
+    } finally {
+      pdf.canvasFactory.destroy(surface);
     }
-
-    return null;
-  } catch (err) {
-    return null;
   } finally {
-    await task?.destroy();
+    await task.destroy();
   }
 }
 
@@ -460,9 +441,9 @@ async function loadPdfJs() {
   await ensureServerDomMatrix();
   const pdfModule = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const pdfjs = pdfModule as any;
-  pdfjs.GlobalWorkerOptions.workerSrc = `file://${resolve(
+  pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(
     'node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs'
-  )}`;
+  ).href;
   return pdfjs as any;
 }
 
@@ -506,8 +487,6 @@ async function extractTextFromPdf(pdfBuffer: Buffer): Promise<string> {
       .slice(0, 9000)
       .trim();
 
-  } catch (err) {
-    return '';
   } finally {
     await task?.destroy();
   }
@@ -518,7 +497,7 @@ async function extractTextFromPdf(pdfBuffer: Buffer): Promise<string> {
 function approvedKey(provider: "groq" | "gemini") {
   const approved = (process.env.POLICY_AI_PROVIDERS ?? "").split(",").map(item => item.trim());
   if (!approved.includes(provider)) return undefined;
-  return provider === "gemini" ? process.env.GEMINI_API_KEY : process.env.GROQ_API_KEY;
+  return (provider === "gemini" ? process.env.GEMINI_API_KEY : process.env.GROQ_API_KEY)?.trim();
 }
 
 async function groqExtractText(text: string): Promise<unknown> {
@@ -711,96 +690,54 @@ export type PreExtractedData = {
   image?: string;
 };
 
-/**
- * Hybrid Text-First extraction strategy
- * Now supports pre-extracted text or images from the client to offload processing.
- */
+const failureMessages = {
+  NOT_CONFIGURED: "No approved AI provider is configured. Ask an administrator to check extraction settings.",
+  SCANS_DISABLED: "Scan sharing is disabled. Choose a text PDF or enter details manually.",
+  LOCKED_PDF: "This PDF is password-protected. Choose an unlocked copy or enter details manually.",
+  UNREADABLE_PDF: "Could not read this PDF. Try another file or enter details manually.",
+  PROVIDER_LIMIT: "AI extraction has reached its usage limit. Try again later or enter details manually.",
+  PROVIDER_FAILED: "The AI service could not process this policy. Try again later or enter details manually.",
+  NO_DETAILS: "No usable policy details found. Try another document or enter details manually.",
+};
+
+function failure(code: keyof typeof failureMessages): ExtractionFailure {
+  // Log only fixed categories, never document data or upstream errors.
+  console.warn("[policy-extraction]", code);
+  return { success: false, fallbackToManual: true, code, message: failureMessages[code] };
+}
+
 export async function extractPolicyData(input: Buffer | PreExtractedData): Promise<ExtractionResult> {
+  let text: string | undefined;
+  let image: string | undefined;
   try {
-    let extractedText: string | undefined;
-    let base64Image: string | undefined | null;
-    let isDigitalPdf = false;
-
-    if (Buffer.isBuffer(input)) {
-      extractedText = await extractTextFromPdf(input);
-      isDigitalPdf = (extractedText?.length ?? 0) > 50;
-    } else {
-      extractedText = input.text;
-      base64Image = input.image;
-      isDigitalPdf = !!extractedText && extractedText.length >= 50;
+    text = Buffer.isBuffer(input) ? await extractTextFromPdf(input) : input.text;
+    if (!text || text.length < 50) {
+      if (process.env.POLICY_AI_ALLOW_IMAGES !== "true") return failure("SCANS_DISABLED");
+      image = Buffer.isBuffer(input) ? await renderFirstPage(input) : input.image;
+      if (!image || image.length > 4 * 1024 * 1024 || !image.startsWith("/9j/"))
+        return failure("UNREADABLE_PDF");
     }
-
-    if (extractedText) extractedText = minimizeDocumentText(extractedText);
-    if (isDigitalPdf && extractedText) {
-      try {
-        const rawData = await geminiExtractText(extractedText);
-        // ── NEW: Post-process to fix known AI mistakes ──
-        const data = postProcessExtraction(rawData, extractedText);
-        return { success: true, data, provider: 'gemini-text' };
-      } catch (geminiErr) {
-        const rawData = await groqExtractText(extractedText);
-        const data = postProcessExtraction(rawData, extractedText);
-        return { success: true, data, provider: 'groq-text' };
-      }
-    } else {
-      if (process.env.POLICY_AI_ALLOW_IMAGES !== "true")
-        throw new Error("Image sharing disabled");
-      if (Buffer.isBuffer(input)) {
-        base64Image = await extractFirstImageAsBase64(input);
-      }
-
-      if (base64Image) {
-        if (base64Image.length > 4 * 1024 * 1024 || !base64Image.startsWith("/9j/")) throw new Error("Invalid scan");
-        try {
-          const rawData = await geminiExtractImage(base64Image);
-          // ── NEW: Post-process (no raw text available for image path) ──
-          const data = postProcessExtraction(rawData, extractedText);
-          return { success: true, data, provider: 'gemini-vision' };
-        } catch (geminiErr) {
-          const rawData = await groqExtractImage(base64Image);
-          const data = postProcessExtraction(rawData, extractedText);
-          return { success: true, data, provider: 'groq-vision' };
-        }
-      } else {
-        if (!extractedText?.trim()) throw new Error('No readable content');
-        const textToUse = extractedText;
-        try {
-          const rawData = await geminiExtractText(textToUse);
-          const data = postProcessExtraction(rawData, textToUse);
-          return { success: true, data, provider: 'gemini-text-fallback' };
-        } catch (geminiErr) {
-          const rawData = await groqExtractText(textToUse);
-          const data = postProcessExtraction(rawData, textToUse);
-          return { success: true, data, provider: 'groq-text-fallback' };
-        }
-      }
-    }
-  } catch (err) {
-    const errorMsg = (err as Error).message;
-
-    if (errorMsg.includes('429') || errorMsg.includes('rate limited')) {
-      return {
-        success: false,
-        fallbackToManual: true,
-        message:
-          'AI API rate limit reached. Please try again in a few moments or fill in details manually.',
-      };
-    }
-
-    if (errorMsg.includes('not configured')) {
-      return {
-        success: false,
-        fallbackToManual: true,
-        message:
-          'AI extraction service not properly configured. Please fill in details manually.',
-      };
-    }
-
-    return {
-      success: false,
-      fallbackToManual: true,
-      message:
-        'AI extraction service encountered an error. Please fill in details manually.',
-    };
+  } catch (error) {
+    return failure(error instanceof Error && error.name === "PasswordException" ? "LOCKED_PDF" : "UNREADABLE_PDF");
   }
+
+  const minimized = text ? minimizeDocumentText(text) : "";
+  let attempted = false;
+  let limited = false;
+  for (const provider of ["gemini", "groq"] as const) {
+    if (!approvedKey(provider)) continue;
+    attempted = true;
+    try {
+      const readText = provider === "gemini" ? geminiExtractText : groqExtractText;
+      const readImage = provider === "gemini" ? geminiExtractImage : groqExtractImage;
+      const raw = image ? await readImage(image) : await readText(minimized);
+      const data = postProcessExtraction(raw, minimized);
+      if (!hasUsefulExtractionData(data)) return failure("NO_DETAILS");
+      return { success: true, data, provider: provider + (image ? "-vision" : "-text") };
+    } catch (error) {
+      limited ||= error instanceof Error && error.message.includes("(429)");
+    }
+  }
+  if (!attempted) return failure("NOT_CONFIGURED");
+  return failure(limited ? "PROVIDER_LIMIT" : "PROVIDER_FAILED");
 }

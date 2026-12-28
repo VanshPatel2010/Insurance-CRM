@@ -4,7 +4,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/authOptions';
 import { extractionRateLimit } from "@/lib/rateLimit";
 
-import { extractPolicyData, hasUsefulExtractionData } from '@/lib/aiExtraction';
+import { extractPolicyData } from '@/lib/aiExtraction';
 
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -34,11 +34,8 @@ export async function POST(req: NextRequest) {
     }
 
     const result = await extractPolicyData(await readDocument(req));
-    if (!result.success || !hasUsefulExtractionData(result.data)) {
-      return NextResponse.json({
-        success: false, fallbackToManual: true,
-        message: "No usable details returned. Try another document or enter details manually.",
-      }, { status: 503 });
+    if (!result.success) {
+      return NextResponse.json(result, { status: 503, headers: { "Cache-Control": "private, no-store" } });
     }
     return NextResponse.json({
       success: true, data: result.data, provider: result.provider, fileName: "pre-extracted-data",

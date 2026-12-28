@@ -28,13 +28,6 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        {/* Preload the local PDF worker to eliminate network lag during extraction */}
-        <link 
-          rel="preload" 
-          href="/pdf.worker.min.mjs" 
-          as="script" 
-          type="text/javascript"
-        />
         <script dangerouslySetInnerHTML={{ __html: `
           (function() {
             try {

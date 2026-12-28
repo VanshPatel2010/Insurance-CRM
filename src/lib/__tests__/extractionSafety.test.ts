@@ -89,3 +89,52 @@ it("keeps scans local to the CRM server without image approval", async () => {
   expect((await POST(request(image, "image"))).status).toBe(503);
   expect(provider).not.toHaveBeenCalled();
 });
+
+it("explains missing approval without sending policy data or logging secrets", async () => {
+  vi.stubEnv("POLICY_AI_PROVIDERS", undefined);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const res = await POST(request(text));
+    expect(await res.json()).toMatchObject({ code: "NOT_CONFIGURED", fallbackToManual: true });
+    expect(provider).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([["[policy-extraction]", "NOT_CONFIGURED"]]);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+it("preserves the approved provider's rate limit when the other is disabled", async () => {
+  vi.stubEnv("POLICY_AI_PROVIDERS", "gemini");
+  provider.mockResolvedValue(new Response(null, { status: 429 }));
+  expect(await (await POST(request(text))).json()).toMatchObject({ code: "PROVIDER_LIMIT" });
+  expect(provider).toHaveBeenCalledTimes(1);
+});
+
+it("uses the approved fallback when the primary fails", async () => {
+  provider.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(
+    Response.json({ choices: [{ message: { content: '{"customerName":"Synthetic"}' } }] })
+  );
+  expect(await (await POST(request(text))).json()).toMatchObject({ success: true, provider: "groq-text" });
+});
+
+it("reports disabled scans separately from missing providers", async () => {
+  vi.stubEnv("POLICY_AI_ALLOW_IMAGES", undefined);
+  const image = Buffer.from([255, 216, 255, ...new Array(32).fill(0), 255, 217]).toString("base64");
+  expect(await (await POST(request(image, "image"))).json()).toMatchObject({ code: "SCANS_DISABLED" });
+  expect(provider).not.toHaveBeenCalled();
+});
+
+it("renders an approved image-only PDF with the PDF.js canvas and mocked AI", async () => {
+  const { PDFDocument } = await import("@napi-rs/canvas");
+  const doc = new PDFDocument();
+  doc.beginPage(150, 150).fillRect(10, 10, 50, 50);
+  doc.endPage();
+  const pdf = new Blob([new Uint8Array(doc.close())], { type: "application/pdf" });
+  vi.stubEnv("POLICY_AI_ALLOW_IMAGES", "true");
+  provider.mockResolvedValue(Response.json({
+    candidates: [{ content: { parts: [{ text: '{"customerName":"Synthetic"}' }] } }],
+  }));
+  const result = await POST(request(pdf, "pdf"));
+  expect(await result.json()).toMatchObject({ success: true, provider: "gemini-vision" });
+  expect(provider).toHaveBeenCalledTimes(1);
+});

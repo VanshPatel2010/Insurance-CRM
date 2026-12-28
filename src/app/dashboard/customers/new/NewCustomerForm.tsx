@@ -1096,7 +1096,13 @@ export default function NewCustomerForm() {
           }),
         ]);
 
-      } catch {
+      } catch (error) {
+        if (error instanceof Error && error.name === "PasswordException") {
+          setExtractionError("This PDF is password-protected. Choose an unlocked copy or enter details manually.");
+          setSelectedFileName("");
+          if (fileInputRef.current) fileInputRef.current.value = "";
+          return;
+        }
         clientResult = undefined;
       }
       if (clientResult?.image && !window.confirm(

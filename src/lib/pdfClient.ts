@@ -34,7 +34,7 @@ export async function extractFromPdfClient(file: File): Promise<ClientExtraction
   // Dynamic import — only runs in the browser, never on the server.
   // Use the legacy build for broader browser compatibility.
   const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+  pdfjsLib.GlobalWorkerOptions.workerSrc = `/pdf.worker-${pdfjsLib.version}.min.mjs`;
 
   const arrayBuffer = await readFileAsArrayBuffer(file);
   if (new TextDecoder().decode(arrayBuffer.slice(0, 5)) !== "%PDF-") throw new Error("Invalid PDF");

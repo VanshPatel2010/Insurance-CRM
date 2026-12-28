@@ -2,6 +2,11 @@
 const nextConfig = {
   reactStrictMode: true,
   outputFileTracingIncludes: {
+    "/api/extract-policy": [
+      "./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
+      // PDF.js loads its native canvas dynamically for approved scan rendering.
+      "./node_modules/pdfjs-dist/node_modules/@napi-rs/canvas*/**/*",
+    ],
     "/api/customers": ["./node_modules/pdfjs-dist/standard_fonts/LiberationSans-{Regular,Bold}.ttf"],
   },
 
